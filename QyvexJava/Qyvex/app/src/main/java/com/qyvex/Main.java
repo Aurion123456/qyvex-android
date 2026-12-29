@@ -2,7 +2,10 @@ package com.qyvex;
 
 import android.app.Activity;
 import android.app.Application;
+import android.content.BroadcastReceiver;
 import android.content.Context;
+import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.graphics.Color;
@@ -43,6 +46,71 @@ public class Main
     private static Activity attachedActivity = null;
     private static OverlayContainer overlayContainer = null;
     private static boolean storageAsked = false;
+    private static boolean devReceiverRegistered = false;
+    private static final String DEV_URL_ACTION = "com.qyvex.DEV_EXEC_URL";
+
+    private static void registerDevReceiver(final Context appContext)
+    {
+        if (devReceiverRegistered)
+            return;
+        devReceiverRegistered = true;
+        try {
+            BroadcastReceiver receiver = new BroadcastReceiver() {
+                @Override
+                public void onReceive(Context context, Intent intent)
+                {
+                    final String url = intent.getStringExtra("url");
+                    final String devFile = context.getExternalFilesDir(null) == null ? null
+                            : new java.io.File(context.getExternalFilesDir(null), "dev.lua").getAbsolutePath();
+                    if ((url == null || url.isEmpty()) && devFile == null)
+                        return;
+                    new Thread(new Runnable() {
+                        @Override
+                        public void run()
+                        {
+                            try {
+                                String script;
+                                java.io.File local = devFile == null ? null : new java.io.File(devFile);
+                                if (local != null && local.isFile()) {
+                                    java.io.FileInputStream in = new java.io.FileInputStream(local);
+                                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                                    byte[] buf = new byte[8192];
+                                    int n;
+                                    while ((n = in.read(buf)) > 0)
+                                        out.write(buf, 0, n);
+                                    in.close();
+                                    script = new String(out.toByteArray(), "UTF-8");
+                                } else {
+                                    java.net.HttpURLConnection conn = (java.net.HttpURLConnection) new java.net.URL(url).openConnection();
+                                    conn.setConnectTimeout(5000);
+                                    conn.setReadTimeout(8000);
+                                    java.io.InputStream in = conn.getInputStream();
+                                    java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+                                    byte[] buf = new byte[8192];
+                                    int n;
+                                    while ((n = in.read(buf)) > 0)
+                                        out.write(buf, 0, n);
+                                    in.close();
+                                    script = new String(out.toByteArray(), "UTF-8");
+                                }
+                                Log.i(TAG, "dev exec len=" + script.length());
+                                JniUtils.nativeExecute(script);
+                            } catch (Throwable t) {
+                                Log.e(TAG, "dev exec failed", t);
+                            }
+                        }
+                    }).start();
+                }
+            };
+            IntentFilter filter = new IntentFilter(DEV_URL_ACTION);
+            if (Build.VERSION.SDK_INT >= 33)
+                appContext.registerReceiver(receiver, filter, Context.RECEIVER_EXPORTED);
+            else
+                appContext.registerReceiver(receiver, filter);
+        } catch (Throwable t) {
+            Log.e(TAG, "dev receiver register failed", t);
+        }
+    }
 
     public static volatile Activity rbx_ctxt;
 
@@ -145,6 +213,7 @@ public class Main
                         Log.e(TAG, "registerActivityLifecycleCallbacks failed", t);
                     }
                 }
+                registerDevReceiver(appContext);
                 if (context instanceof Activity) {
                     Activity activity = (Activity) context;
                     rbx_ctxt = activity;

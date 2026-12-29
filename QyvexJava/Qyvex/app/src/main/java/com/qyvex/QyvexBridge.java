@@ -45,6 +45,16 @@ public class QyvexBridge
         active = null;
     }
 
+    void dispose()
+    {
+        if (active == this)
+            active = null;
+        synchronized (pendingJs)
+        {
+            pendingJs.clear();
+        }
+    }
+
     /**
      * Called from native Lua execution threads to surface print output, results
      * and errors in the Logs page. Safe from any thread: the WebView update is

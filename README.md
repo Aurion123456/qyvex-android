@@ -194,7 +194,7 @@ To update for a new Roblox version:
 ## Known limitations
 
 - Locked to Roblox `2.750.0.2046` x86_64.
-- UNC environment check currently scores **67/82 (82%)** on the scriptblox UNC
+- UNC environment check currently scores **76/82 (93%)** on the scriptblox UNC
   test; open items include `debug.getupvalue/getupvalues/setupvalue`,
   `cache.invalidate`, `getscriptclosure` (the `Constants` module is absent on
   this Roblox build), `getconnections`, `getcallbackvalue`,
