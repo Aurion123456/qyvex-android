@@ -18,6 +18,8 @@ import android.provider.Settings;
 public class JniUtils
 {
     private static String log_tag = "QyvexJava";
+
+    public static native void nativeExecute(String script);
     
     static class ClipRunner implements Runnable {
         final String text;

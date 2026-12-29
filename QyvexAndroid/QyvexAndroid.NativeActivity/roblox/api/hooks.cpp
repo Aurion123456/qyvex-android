@@ -26,23 +26,23 @@
 #include <Luau/BytecodeBuilder.h>
 #include <Luau/BytecodeUtils.h>
 #include "../../include/config.hpp"
+#include "../../helpers/jni/jni.hpp"
 
 namespace {
     using luau_load_t = int (*)(lua_State*, const char*, const char*, size_t, int);
     using lua_pcall_t = int (*)(lua_State*, int, int, int);
     luau_load_t g_luau_load_orig{ nullptr };
-    std::atomic<int> g_luau_load_count{ 0 };
-    std::atomic<bool> g_injected{ false };
     std::atomic<int> g_attempts{ 0 };
     std::atomic<bool> g_running{ false };
-    std::atomic<int> g_deser_count{ 0 };
+    std::atomic<bool> g_draining{ false };
+    std::atomic<bool> g_prelude_ready{ false };
     using deserialize_t = void (*)(lua_State*, void*);
     deserialize_t g_deserialize_orig{ nullptr };
     using print_t = int (*)(lua_State*);
     print_t g_print_orig{ nullptr };
-    std::atomic<int> g_print_dbg{ 0 };
     std::mutex g_pending_mutex;
     std::vector<std::string> g_pending_exec;
+    std::atomic<int> g_pending_count{ 0 };
     unsigned long long g_console_table = 0;
     bool results_set(unsigned long long tablePtr, int index1, const unsigned char* tval16);
     std::atomic<int> g_console_count{ 0 };
@@ -106,37 +106,11 @@ namespace {
         const long long top_index = (static_cast<const char*>(top_after_orig) - stack0) / 0x10;
         static boot_encoder_t encoder;
 
-        auto dump_qwords = [&](const char* label, const char* ptr, size_t bytes) {
-            if (attempt != 0) return;
-            if (!ptr) { LOGI("qyvex dump %s null", label); return; }
-            for (size_t off = 0; off < bytes; off += 8)
-            {
-                unsigned long long v = 0;
-                std::memcpy(&v, ptr + off, sizeof(v));
-                LOGI("qyvex dump %s +0x%02zX = 0x%016llX", label, off, v);
-            }
-        };
-
         char* const ex = reinterpret_cast<char*>(extraspace);
         const unsigned long long exec_caps = caps | 0x303FFFFFFFFFFF1BULL;
-        dump_qwords("extraspace", ex, 0xA8);
         std::memcpy(ex + internal::LuauState::capabilities, &exec_caps, sizeof(exec_caps));
 
-        void* outer_proto = nullptr;
-        {
-            char* const outer_slot = static_cast<char*>(top_after_orig) - 0x10;
-            void* outer_closure = nullptr;
-            std::memcpy(&outer_closure, outer_slot, sizeof(outer_closure));
-            if (outer_closure)
-            {
-                dump_qwords("oclosure", static_cast<char*>(outer_closure), 0x30);
-                std::memcpy(&outer_proto, static_cast<char*>(outer_closure) + 0x18, sizeof(outer_proto));
-                dump_qwords("oproto", static_cast<char*>(outer_proto), 0xE8);
-            }
-        }
-
         const char* probe = R"QYVEX(local out = {}
-local ok_ui = false
 local function add(k, f)
     local ok, v = pcall(f)
     out[#out + 1] = k .. "=" .. (ok and tostring(v) or ("ERR:" .. tostring(v)))
@@ -186,6 +160,27 @@ local pok, perr = pcall(function()
         for k in pairs(qyvexResults) do qyvexResults[k] = false end
         print("\001QYVEXNAT\001" .. op, ...)
         return qyvexResults
+    end
+    local rawPrint = print
+    local function uiLogLine(prefix, ...)
+        local n = select("#", ...)
+        local parts = {}
+        for i = 1, n do parts[i] = tostring((select(i, ...))) end
+        rawPrint("\001QYVEXNAT\001uilog", prefix .. table.concat(parts, " "))
+    end
+    def("print", function(...)
+        local first = select(1, ...)
+        if not (type(first) == "string" and string.sub(first, 1, 1) == "\1") then
+            uiLogLine("", ...)
+        end
+        return rawPrint(...)
+    end)
+    if type(G.warn) == "function" then
+        local rawWarn = G.warn
+        def("warn", function(...)
+            uiLogLine("[warn] ", ...)
+            return rawWarn(...)
+        end)
     end
     def("getgenv", function() return G end)
     def("getrenv", function()
@@ -1315,852 +1310,24 @@ local pok, perr = pcall(function()
             })
         end
     end)
+    if not G.__qyvex_pump then
+        local spawnFn = (task and task.spawn) or spawn
+        local waitFn = (task and task.wait) or wait
+        if spawnFn and waitFn then
+            G.__qyvex_pump = true
+            spawnFn(function()
+                while true do
+                    waitFn(0.15)
+                    rawPrint("\001QYVEXNAT\001pump")
+                end
+            end)
+        end
+    end
     G.__qyvex_prelude = true
 end)
 out[#out + 1] = "prelude=" .. tostring(pok) .. ":" .. tostring(perr)
-local function mkui(parent, name)
-    if parent:FindFirstChild(name) then ok_ui = true return "already" end
-    local G = getfenv(0)
-    local UIS = game:GetService("UserInputService")
-    local RunService = game:GetService("RunService")
+if pok then out[#out + 1] = "QYVEX_OK" end
 
-    local function corner(obj, r)
-        local c = Instance.new("UICorner")
-        c.CornerRadius = UDim.new(0, r)
-        c.Parent = obj
-        return c
-    end
-    local function stroke(obj, color, transp, thick)
-        local s = Instance.new("UIStroke")
-        s.Color = color
-        s.Transparency = transp
-        s.Thickness = thick or 1.5
-        s.Parent = obj
-        return s
-    end
-    local function vgrad(obj, c1, c2, rot)
-        local g = Instance.new("UIGradient")
-        g.Color = ColorSequence.new({ ColorSequenceKeypoint.new(0, c1), ColorSequenceKeypoint.new(1, c2) })
-        g.Rotation = rot or 90
-        g.Parent = obj
-        return g
-    end
-    local function topHighlight(parentObj, inset, h)
-        local f = Instance.new("Frame")
-        f.Position = UDim2.new(0, inset, 0, 2)
-        f.Size = UDim2.new(1, -inset * 2, 0, h)
-        f.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-        f.BackgroundTransparency = 0.55
-        f.BorderSizePixel = 0
-        f.ZIndex = 2
-        f.Parent = parentObj
-        corner(f, math.floor(h / 2))
-        return f
-    end
-    local function glassBtn(parentObj, pos, size, text, textSize, bg, bgTransp)
-        local b = Instance.new("TextButton")
-        b.Position = pos
-        b.Size = size
-        b.BackgroundColor3 = bg
-        b.BackgroundTransparency = bgTransp
-        b.BorderSizePixel = 0
-        b.Text = text
-        b.TextColor3 = Color3.fromRGB(255, 255, 255)
-        b.TextSize = textSize
-        b.Font = Enum.Font.GothamBold
-        b.AutoButtonColor = true
-        b.Parent = parentObj
-        return b
-    end
-
-    local sg = Instance.new("ScreenGui")
-    sg.Name = name
-    sg.ResetOnSpawn = false
-    sg.IgnoreGuiInset = true
-    sg.DisplayOrder = 20
-
-    local root = Instance.new("Frame")
-    root.Name = "Root"
-    root.Size = UDim2.new(1, 0, 1, 0)
-    root.BackgroundTransparency = 1
-    root.Active = false
-    root.Parent = sg
-
-    -- top-left: logo + name + close circle
-    local logoBtn = glassBtn(root, UDim2.fromOffset(190, 14), UDim2.fromOffset(46, 46), "QX", 20, Color3.fromRGB(108, 60, 233), 0)
-    corner(logoBtn, 14)
-    logoBtn.ClipsDescendants = true
-    vgrad(logoBtn, Color3.fromRGB(165, 105, 255), Color3.fromRGB(92, 46, 215), 90)
-    topHighlight(logoBtn, 7, 4)
-    local nameLabel = Instance.new("TextLabel")
-    nameLabel.Position = UDim2.fromOffset(244, 14)
-    nameLabel.Size = UDim2.fromOffset(64, 46)
-    nameLabel.BackgroundTransparency = 1
-    nameLabel.Text = "Qyvex"
-    nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-    nameLabel.TextSize = 21
-    nameLabel.Font = Enum.Font.GothamBold
-    nameLabel.TextXAlignment = Enum.TextXAlignment.Left
-    nameLabel.Parent = root
-    local closeBack = Instance.new("Frame")
-    closeBack.Position = UDim2.fromOffset(302, 16)
-    closeBack.Size = UDim2.fromOffset(52, 52)
-    closeBack.BackgroundColor3 = Color3.fromRGB(12, 12, 22)
-    closeBack.BackgroundTransparency = 0.1
-    closeBack.BorderSizePixel = 0
-    closeBack.Parent = root
-    corner(closeBack, 26)
-    local closeBtn = glassBtn(root, UDim2.fromOffset(310, 6), UDim2.fromOffset(54, 54), "", 20, Color3.fromRGB(110, 125, 235), 0.35)
-    corner(closeBtn, 27)
-    stroke(closeBtn, Color3.fromRGB(150, 165, 255), 0.35, 1.5)
-    closeBtn.ClipsDescendants = true
-    vgrad(closeBtn, Color3.fromRGB(190, 205, 255), Color3.fromRGB(85, 100, 210), 90)
-    local closeX = Instance.new("TextLabel")
-    closeX.Size = UDim2.new(1, 0, 0, 26)
-    closeX.BackgroundTransparency = 1
-    closeX.Text = "×"
-    closeX.TextColor3 = Color3.fromRGB(255, 255, 255)
-    closeX.TextSize = 22
-    closeX.Font = Enum.Font.GothamBold
-    closeX.ZIndex = 2
-    closeX.Parent = closeBtn
-    local closeSnow = Instance.new("TextLabel")
-    closeSnow.Position = UDim2.fromOffset(0, 24)
-    closeSnow.Size = UDim2.new(1, 0, 0, 24)
-    closeSnow.BackgroundTransparency = 1
-    closeSnow.Text = "❄"
-    closeSnow.TextColor3 = Color3.fromRGB(255, 255, 255)
-    closeSnow.TextSize = 15
-    closeSnow.ZIndex = 2
-    closeSnow.Parent = closeBtn
-
-    -- top-center pill: script / console / cloud / settings
-    local pillShadow = Instance.new("Frame")
-    pillShadow.Position = UDim2.fromOffset(394, 20)
-    pillShadow.Size = UDim2.fromOffset(206, 46)
-    pillShadow.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-    pillShadow.BackgroundTransparency = 0.72
-    pillShadow.BorderSizePixel = 0
-    pillShadow.Parent = root
-    corner(pillShadow, 23)
-    local pill = Instance.new("Frame")
-    pill.Name = "TabPill"
-    pill.Position = UDim2.fromOffset(394, 14)
-    pill.Size = UDim2.fromOffset(206, 46)
-    pill.BackgroundColor3 = Color3.fromRGB(212, 220, 255)
-    pill.BackgroundTransparency = 0.42
-    pill.ClipsDescendants = true
-    pill.BorderSizePixel = 0
-    pill.Active = true
-    pill.Parent = root
-    corner(pill, 23)
-    stroke(pill, Color3.fromRGB(190, 202, 255), 0.3, 1.5)
-    vgrad(pill, Color3.fromRGB(255, 255, 255), Color3.fromRGB(168, 182, 255), 90)
-    topHighlight(pill, 20, 4)
-    local pillHighlight = Instance.new("Frame")
-    pillHighlight.Size = UDim2.fromOffset(46, 38)
-    pillHighlight.Position = UDim2.fromOffset(3, 4)
-    pillHighlight.BackgroundColor3 = Color3.fromRGB(170, 182, 255)
-    pillHighlight.BackgroundTransparency = 0.35
-    pillHighlight.BorderSizePixel = 0
-    pillHighlight.ZIndex = 2
-    pillHighlight.Parent = pill
-    corner(pillHighlight, 19)
-    local tabs = {}
-    local tabDefs = {
-        { id = "script", icon = "</>" },
-        { id = "console", icon = ">_" },
-        { id = "hub", icon = "☁" },
-        { id = "settings", icon = "⚙" },
-    }
-    for i, def in ipairs(tabDefs) do
-        local b = Instance.new("TextButton")
-        b.Size = UDim2.fromOffset(51, 46)
-        b.Position = UDim2.fromOffset((i - 1) * 51 + 1, 0)
-        b.BackgroundTransparency = 1
-        b.BorderSizePixel = 0
-        b.Text = def.icon
-        b.TextColor3 = Color3.fromRGB(255, 255, 255)
-        b.TextSize = 18
-        b.Font = Enum.Font.GothamBold
-        b.AutoButtonColor = false
-        b.ZIndex = 3
-        b.Parent = pill
-        tabs[def.id] = b
-    end
-
-    -- top-right: fps readout + eye + sidebar buttons
-    local fpsLabel = Instance.new("TextLabel")
-    fpsLabel.Position = UDim2.new(1, -252, 0, 14)
-    fpsLabel.Size = UDim2.fromOffset(110, 46)
-    fpsLabel.BackgroundTransparency = 1
-    fpsLabel.Text = "60 FPS  0 ms"
-    fpsLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
-    fpsLabel.TextSize = 14
-    fpsLabel.Font = Enum.Font.GothamBold
-    fpsLabel.TextXAlignment = Enum.TextXAlignment.Right
-    fpsLabel.Parent = root
-    local eyeBtn = glassBtn(root, UDim2.new(1, -118, 0, 14), UDim2.fromOffset(46, 46), "◉", 20, Color3.fromRGB(122, 134, 220), 0.45)
-    corner(eyeBtn, 23)
-    vgrad(eyeBtn, Color3.fromRGB(225, 232, 255), Color3.fromRGB(120, 138, 235), 90)
-    stroke(eyeBtn, Color3.fromRGB(190, 202, 255), 0.3, 1.5)
-    local sideBtn = glassBtn(root, UDim2.new(1, -64, 0, 14), UDim2.fromOffset(46, 46), "❐", 20, Color3.fromRGB(122, 134, 220), 0.45)
-    corner(sideBtn, 23)
-    vgrad(sideBtn, Color3.fromRGB(225, 232, 255), Color3.fromRGB(120, 138, 235), 90)
-    stroke(sideBtn, Color3.fromRGB(190, 202, 255), 0.3, 1.5)
-
-    -- reopen chip (shown after close)
-    local chip = Instance.new("TextButton")
-    chip.Name = "Reopen"
-    chip.Position = UDim2.fromOffset(16, 470)
-    chip.Size = UDim2.fromOffset(120, 44)
-    chip.BackgroundColor3 = Color3.fromRGB(108, 60, 233)
-    chip.BorderSizePixel = 0
-    chip.Text = "Qyvex"
-    chip.TextColor3 = Color3.fromRGB(255, 255, 255)
-    chip.TextSize = 17
-    chip.Font = Enum.Font.GothamBold
-    chip.Visible = false
-    chip.ZIndex = 30
-    chip.Parent = sg
-    corner(chip, 22)
-    closeBtn.MouseButton1Click:Connect(function()
-        root.Visible = false
-        chip.Visible = true
-    end)
-    chip.MouseButton1Click:Connect(function()
-        root.Visible = true
-        chip.Visible = false
-    end)
-
-    -- main panel
-    local panelShadow = Instance.new("Frame")
-    panelShadow.Position = UDim2.fromOffset(67, 76)
-    panelShadow.Size = UDim2.new(1, -134, 1, -84)
-    panelShadow.BackgroundColor3 = Color3.fromRGB(0, 0, 0)
-    panelShadow.BackgroundTransparency = 0.78
-    panelShadow.BorderSizePixel = 0
-    panelShadow.Parent = root
-    corner(panelShadow, 26)
-    local panel = Instance.new("Frame")
-    panel.Name = "Panel"
-    panel.Position = UDim2.fromOffset(67, 68)
-    panel.Size = UDim2.new(1, -134, 1, -84)
-    panel.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    panel.BackgroundTransparency = 0.38
-    panel.ClipsDescendants = true
-    panel.BorderSizePixel = 0
-    panel.Parent = root
-    corner(panel, 26)
-    stroke(panel, Color3.fromRGB(207, 198, 255), 0.45, 2)
-    vgrad(panel, Color3.fromRGB(168, 152, 218), Color3.fromRGB(102, 88, 158), 90)
-    local irid = Instance.new("Frame")
-    irid.Position = UDim2.fromOffset(28, 2)
-    irid.Size = UDim2.new(1, -56, 0, 3)
-    irid.BackgroundColor3 = Color3.fromRGB(255, 255, 255)
-    irid.BackgroundTransparency = 0.25
-    irid.BorderSizePixel = 0
-    irid.ZIndex = 3
-    irid.Parent = panel
-    corner(irid, 2)
-    local iridGrad = Instance.new("UIGradient")
-    iridGrad.Color = ColorSequence.new({
-        ColorSequenceKeypoint.new(0, Color3.fromRGB(90, 220, 255)),
-        ColorSequenceKeypoint.new(0.35, Color3.fromRGB(170, 120, 255)),
-        ColorSequenceKeypoint.new(0.65, Color3.fromRGB(255, 140, 220)),
-        ColorSequenceKeypoint.new(1, Color3.fromRGB(90, 220, 255)),
-    })
-    iridGrad.Rotation = 0
-    iridGrad.Parent = irid
-
-    -- segmented All / Info pill
-    local seg = Instance.new("Frame")
-    seg.Position = UDim2.fromOffset(12, 12)
-    seg.Size = UDim2.fromOffset(232, 38)
-    seg.BackgroundColor3 = Color3.fromRGB(52, 46, 80)
-    seg.BackgroundTransparency = 0.25
-    seg.BorderSizePixel = 0
-    seg.Parent = panel
-    corner(seg, 19)
-    seg.ClipsDescendants = true
-    vgrad(seg, Color3.fromRGB(96, 86, 135), Color3.fromRGB(58, 52, 92), 90)
-    local btnAll = Instance.new("TextButton")
-    btnAll.Size = UDim2.fromOffset(150, 38)
-    btnAll.BackgroundColor3 = Color3.fromRGB(92, 84, 120)
-    btnAll.BackgroundTransparency = 0.1
-    btnAll.BorderSizePixel = 0
-    btnAll.Text = "All  0"
-    btnAll.RichText = true
-    btnAll.TextColor3 = Color3.fromRGB(255, 255, 255)
-    btnAll.TextSize = 15
-    btnAll.Font = Enum.Font.Gotham
-    btnAll.Parent = seg
-    corner(btnAll, 19)
-    local btnInfo = Instance.new("TextButton")
-    btnInfo.Position = UDim2.fromOffset(150, 0)
-    btnInfo.Size = UDim2.fromOffset(82, 38)
-    btnInfo.BackgroundTransparency = 1
-    btnInfo.BorderSizePixel = 0
-    btnInfo.Text = "Info  0"
-    btnInfo.RichText = true
-    btnInfo.TextColor3 = Color3.fromRGB(230, 228, 255)
-    btnInfo.TextSize = 15
-    btnInfo.Font = Enum.Font.Gotham
-    btnInfo.Parent = seg
-    corner(btnInfo, 19)
-
-    -- filter textbox + pause/copy/trash
-    local filterBox = Instance.new("TextBox")
-    filterBox.Position = UDim2.new(1, -322, 0, 12)
-    filterBox.Size = UDim2.fromOffset(190, 38)
-    filterBox.BackgroundColor3 = Color3.fromRGB(52, 46, 80)
-    filterBox.BackgroundTransparency = 0.25
-    filterBox.BorderSizePixel = 0
-    filterBox.PlaceholderText = "  Filter"
-    filterBox.PlaceholderColor3 = Color3.fromRGB(185, 180, 210)
-    filterBox.Text = ""
-    filterBox.ClearTextOnFocus = false
-    filterBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-    filterBox.TextSize = 15
-    filterBox.Font = Enum.Font.Gotham
-    filterBox.TextXAlignment = Enum.TextXAlignment.Left
-    filterBox.Parent = panel
-    corner(filterBox, 19)
-    filterBox.ClipsDescendants = true
-    vgrad(filterBox, Color3.fromRGB(96, 86, 135), Color3.fromRGB(58, 52, 92), 90)
-    local searchIcon = Instance.new("TextLabel")
-    searchIcon.Position = UDim2.new(1, -312, 0, 19)
-    searchIcon.Size = UDim2.fromOffset(24, 24)
-    searchIcon.BackgroundTransparency = 1
-    searchIcon.Text = "⌕"
-    searchIcon.TextColor3 = Color3.fromRGB(185, 180, 210)
-    searchIcon.TextSize = 16
-    searchIcon.Parent = panel
-    local function panelIconBtn(x, text, size)
-        local b = Instance.new("TextButton")
-        b.Position = UDim2.new(1, x, 0, 12)
-        b.Size = UDim2.fromOffset(38, 38)
-        b.BackgroundTransparency = 1
-        b.BorderSizePixel = 0
-        b.Text = text
-        b.TextColor3 = Color3.fromRGB(255, 255, 255)
-        b.TextSize = size or 17
-        b.Font = Enum.Font.GothamBold
-        b.Parent = panel
-        return b
-    end
-    local pauseBtn = panelIconBtn(-122, "II", 15)
-    local copyBtn = panelIconBtn(-84, "Copy", 12)
-    local trashBtn = panelIconBtn(-38, "🗑", 16)
-
-    -- finished toast
-    local toast = Instance.new("Frame")
-    toast.Position = UDim2.new(0.5, 0, 0, 12)
-    toast.AnchorPoint = Vector2.new(0.5, 0)
-    toast.Size = UDim2.fromOffset(312, 38)
-    toast.BackgroundColor3 = Color3.fromRGB(75, 46, 131)
-    toast.BackgroundTransparency = 0.04
-    toast.BorderSizePixel = 0
-    toast.Visible = false
-    toast.ZIndex = 10
-    toast.Parent = panel
-    corner(toast, 21)
-    vgrad(toast, Color3.fromRGB(128, 78, 210), Color3.fromRGB(72, 38, 138), 90)
-    local toastCheck = Instance.new("TextLabel")
-    toastCheck.Size = UDim2.fromOffset(34, 38)
-    toastCheck.BackgroundTransparency = 1
-    toastCheck.Text = "✓"
-    toastCheck.TextColor3 = Color3.fromRGB(61, 220, 104)
-    toastCheck.TextSize = 19
-    toastCheck.Font = Enum.Font.GothamBold
-    toastCheck.ZIndex = 11
-    toastCheck.Parent = toast
-    local toastText = Instance.new("TextLabel")
-    toastText.Position = UDim2.fromOffset(34, 0)
-    toastText.Size = UDim2.new(1, -40, 1, 0)
-    toastText.BackgroundTransparency = 1
-    toastText.Text = ""
-    toastText.TextColor3 = Color3.fromRGB(255, 255, 255)
-    toastText.TextSize = 14
-    toastText.Font = Enum.Font.Gotham
-    toastText.TextXAlignment = Enum.TextXAlignment.Left
-    toastText.ZIndex = 11
-    toastText.Parent = toast
-    local scriptCount = 0
-    local toastId = 0
-    local function showToast(ms)
-        toastId = toastId + 1
-        local id = toastId
-        toastText.Text = string.format("Finished \"Script %d\" in %.1f ms", scriptCount, ms)
-        toast.Visible = true
-        task.delay(4, function()
-            if toastId == id then toast.Visible = false end
-        end)
-    end
-
-    -- console scroll area
-    local consoleScroll = Instance.new("ScrollingFrame")
-    consoleScroll.Position = UDim2.fromOffset(16, 62)
-    consoleScroll.Size = UDim2.new(1, -32, 1, -78)
-    consoleScroll.BackgroundTransparency = 1
-    consoleScroll.BorderSizePixel = 0
-    consoleScroll.ScrollBarThickness = 6
-    consoleScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    consoleScroll.CanvasSize = UDim2.fromOffset(0, 0)
-    consoleScroll.Parent = panel
-    local consoleLayout = Instance.new("UIListLayout")
-    consoleLayout.Padding = UDim.new(0, 8)
-    consoleLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    consoleLayout.Parent = consoleScroll
-
-    -- script page
-    local scriptPage = Instance.new("Frame")
-    scriptPage.Position = UDim2.fromOffset(16, 62)
-    scriptPage.Size = UDim2.new(1, -32, 1, -78)
-    scriptPage.BackgroundTransparency = 1
-    scriptPage.Visible = false
-    scriptPage.Parent = panel
-    local editorBox = Instance.new("TextBox")
-    editorBox.Size = UDim2.new(1, 0, 1, -62)
-    editorBox.BackgroundColor3 = Color3.fromRGB(35, 35, 35)
-    editorBox.BorderSizePixel = 0
-    editorBox.MultiLine = true
-    editorBox.Text = ""
-    editorBox.PlaceholderText = "-- I can handle large scripts!"
-    editorBox.PlaceholderColor3 = Color3.fromRGB(178, 178, 178)
-    editorBox.ClearTextOnFocus = false
-    editorBox.TextColor3 = Color3.fromRGB(255, 255, 255)
-    editorBox.TextSize = 15
-    editorBox.Font = Enum.Font.Code
-    editorBox.TextXAlignment = Enum.TextXAlignment.Left
-    editorBox.TextYAlignment = Enum.TextYAlignment.Top
-    editorBox.Parent = scriptPage
-    corner(editorBox, 12)
-    local function pageBtn(text, x, w, color)
-        local b = Instance.new("TextButton")
-        b.Position = UDim2.new(0, x, 1, -8)
-        b.AnchorPoint = Vector2.new(0, 1)
-        b.Size = UDim2.fromOffset(w, 44)
-        b.BackgroundColor3 = color
-        b.BorderSizePixel = 0
-        b.Text = text
-        b.TextColor3 = Color3.fromRGB(255, 255, 255)
-        b.TextSize = 16
-        b.Font = Enum.Font.GothamBold
-        b.Parent = scriptPage
-        corner(b, 12)
-        vgrad(b, color, Color3.fromRGB(color.R * 255 * 0.72, color.G * 255 * 0.72, color.B * 255 * 0.72), 90)
-        return b
-    end
-    local execBtn = pageBtn("Execute", 0, 150, Color3.fromRGB(61, 171, 37))
-    local clrBtn = pageBtn("Clear", 160, 110, Color3.fromRGB(171, 43, 4))
-    local cpyBtn = pageBtn("Copy", 280, 110, Color3.fromRGB(167, 167, 0))
-    local pasteBtn = pageBtn("Paste", 400, 110, Color3.fromRGB(167, 167, 0))
-
-    -- hub page
-    local hubPage = Instance.new("Frame")
-    hubPage.Position = UDim2.fromOffset(16, 62)
-    hubPage.Size = UDim2.new(1, -32, 1, -78)
-    hubPage.BackgroundTransparency = 1
-    hubPage.Visible = false
-    hubPage.Parent = panel
-    local hubScroll = Instance.new("ScrollingFrame")
-    hubScroll.Size = UDim2.new(1, 0, 1, 0)
-    hubScroll.BackgroundTransparency = 1
-    hubScroll.BorderSizePixel = 0
-    hubScroll.ScrollBarThickness = 6
-    hubScroll.AutomaticCanvasSize = Enum.AutomaticSize.Y
-    hubScroll.CanvasSize = UDim2.fromOffset(0, 0)
-    hubScroll.Parent = hubPage
-    local hubLayout = Instance.new("UIListLayout")
-    hubLayout.Padding = UDim.new(0, 8)
-    hubLayout.SortOrder = Enum.SortOrder.LayoutOrder
-    hubLayout.Parent = hubScroll
-
-    -- settings page
-    local settingsPage = Instance.new("Frame")
-    settingsPage.Position = UDim2.fromOffset(16, 62)
-    settingsPage.Size = UDim2.new(1, -32, 1, -78)
-    settingsPage.BackgroundTransparency = 1
-    settingsPage.Visible = false
-    settingsPage.Parent = panel
-    local settings = { fps = true, timestamps = true, toast = true }
-    local function settingsRow(y, label, key)
-        local l = Instance.new("TextLabel")
-        l.Position = UDim2.fromOffset(6, y)
-        l.Size = UDim2.fromOffset(320, 44)
-        l.BackgroundTransparency = 1
-        l.Text = label
-        l.TextColor3 = Color3.fromRGB(255, 255, 255)
-        l.TextSize = 17
-        l.Font = Enum.Font.Gotham
-        l.TextXAlignment = Enum.TextXAlignment.Left
-        l.Parent = settingsPage
-        local t = Instance.new("TextButton")
-        t.Position = UDim2.fromOffset(340, y + 4)
-        t.Size = UDim2.fromOffset(96, 36)
-        t.BackgroundColor3 = settings[key] and Color3.fromRGB(61, 171, 37) or Color3.fromRGB(120, 50, 50)
-        t.BorderSizePixel = 0
-        t.Text = settings[key] and "On" or "Off"
-        t.TextColor3 = Color3.fromRGB(255, 255, 255)
-        t.TextSize = 15
-        t.Font = Enum.Font.GothamBold
-        t.Parent = settingsPage
-        corner(t, 10)
-        t.MouseButton1Click:Connect(function()
-            settings[key] = not settings[key]
-            t.Text = settings[key] and "On" or "Off"
-            t.BackgroundColor3 = settings[key] and Color3.fromRGB(61, 171, 37) or Color3.fromRGB(120, 50, 50)
-            if key == "fps" then fpsLabel.Visible = settings.fps end
-        end)
-    end
-    settingsRow(6, "FPS counter", "fps")
-    settingsRow(58, "Console timestamps", "timestamps")
-    settingsRow(110, "Finished toast", "toast")
-
-    -- tab switching
-    local currentTab = "console"
-    local function selectTab(which)
-        currentTab = which
-        consoleScroll.Visible = (which == "console")
-        scriptPage.Visible = (which == "script")
-        hubPage.Visible = (which == "hub")
-        settingsPage.Visible = (which == "settings")
-        local idx = 1
-        for i, def in ipairs(tabDefs) do
-            if def.id == which then idx = i end
-        end
-        pillHighlight.Position = UDim2.fromOffset((idx - 1) * 51 + 3, 4)
-    end
-    for id, b in pairs(tabs) do
-        local tabId = id
-        b.MouseButton1Click:Connect(function() selectTab(tabId) end)
-    end
-    selectTab("console")
-
-    eyeBtn.MouseButton1Click:Connect(function()
-        panel.Visible = not panel.Visible
-    end)
-    sideBtn.MouseButton1Click:Connect(function()
-        selectTab(currentTab == "script" and "console" or "script")
-    end)
-    logoBtn.MouseButton1Click:Connect(function()
-        selectTab("script")
-    end)
-
-    -- console state
-    scriptCount = 0
-    local execStart = nil
-    local lastLineClock = os.clock()
-    local paused = false
-    local pendingLines = {}
-    local segMode = "all"
-    local rows = {}
-    local allCount = 0
-    local infoCount = 0
-    local consoleLines = table.create(4096)
-
-    local function escapeRich(s)
-        return (s:gsub("&", "&amp;"):gsub("<", "&lt;"):gsub(">", "&gt;"))
-    end
-    local function stamp()
-        local s = math.floor(tick()) % 86400
-        return string.format("%02d:%02d:%02d", math.floor(s / 3600), math.floor((s % 3600) / 60), s % 60)
-    end
-    local ICONS = {
-        ok = { glyph = "✓", bg = Color3.fromRGB(61, 220, 104) },
-        fail = { glyph = "✗", bg = Color3.fromRGB(255, 70, 70) },
-        missing = { glyph = "⊖", bg = Color3.fromRGB(255, 70, 70) },
-        skip = { glyph = "⏭", bg = Color3.fromRGB(70, 140, 255) },
-        warn = { glyph = "⚠", bg = Color3.fromRGB(255, 190, 40) },
-        info = { glyph = "i", bg = Color3.fromRGB(150, 145, 180) },
-        plain = { glyph = "", bg = Color3.fromRGB(0, 0, 0) },
-    }
-    local function parseLine(line)
-        local t = line:gsub("^%s+", "")
-        local function strip(emoji)
-            if t:sub(1, #emoji) == emoji then
-                return t:sub(#emoji + 1):gsub("^%s+", "")
-            end
-            return nil
-        end
-        local r
-        r = strip("✅") if r then return "ok", r end
-        r = strip("✔") if r then return "ok", r end
-        r = strip("❌") if r then return "fail", r end
-        r = strip("✖") if r then return "fail", r end
-        r = strip("⛔") if r then return "missing", r end
-        r = strip("⏭") if r then return "skip", r end
-        r = strip("⚠") if r then return "warn", r end
-        if t:match("^%d+ passed$") or t:match("^%d+ passed[%s]") then return "ok", t end
-        if t:match("^%d+ failed") then return "fail", t end
-        if t:match("^%d+ missing") then return "missing", t end
-        if t:match("^%d+ skipped") then return "skip", t end
-        if t:match("^%d+ warnings") then return "warn", t end
-        if t:find("success rate", 1, true) or t:find("Score:", 1, true) then return "ok", t end
-        if t:sub(1, 1) == "[" then return "plain", t end
-        return "plain", t
-    end
-    local function refreshSeg()
-        btnAll.Text = string.format("All  <font color=\"#9A94B8\">%d</font>", allCount)
-        btnInfo.Text = string.format("Info  <font color=\"#9A94B8\">%d</font>", infoCount)
-        btnAll.BackgroundTransparency = (segMode == "all") and 0.1 or 1
-        btnInfo.BackgroundTransparency = (segMode == "info") and 0.1 or 1
-        if segMode == "info" then btnInfo.BackgroundColor3 = Color3.fromRGB(92, 84, 120) end
-    end
-    local function refreshVis()
-        local f = string.lower(filterBox.Text or "")
-        for _, row in ipairs(rows) do
-            local vis = true
-            if segMode == "info" and row.kind == "plain" then vis = false end
-            if f ~= "" and not string.find(row.raw, f, 1, true) then vis = false end
-            row.label.Visible = vis
-        end
-    end
-    local function addLine(rawLine)
-        rawLine = tostring(rawLine)
-        lastLineClock = os.clock()
-        local kind, text = parseLine(rawLine)
-        allCount = allCount + 1
-        if kind ~= "plain" then infoCount = infoCount + 1 end
-        refreshSeg()
-        local rowFrame = Instance.new("Frame")
-        rowFrame.Size = UDim2.new(1, 0, 0, 0)
-        rowFrame.AutomaticSize = Enum.AutomaticSize.Y
-        rowFrame.BackgroundTransparency = 1
-        rowFrame.BorderSizePixel = 0
-        rowFrame.LayoutOrder = allCount
-        local tsW = 0
-        if settings.timestamps then
-            tsW = 66
-            local tsLbl = Instance.new("TextLabel")
-            tsLbl.Size = UDim2.fromOffset(tsW, 20)
-            tsLbl.BackgroundTransparency = 1
-            tsLbl.Text = stamp()
-            tsLbl.TextColor3 = Color3.fromRGB(164, 157, 192)
-            tsLbl.TextSize = 13
-            tsLbl.Font = Enum.Font.Code
-            tsLbl.TextXAlignment = Enum.TextXAlignment.Left
-            tsLbl.Parent = rowFrame
-        end
-        local textX = tsW + 4
-        if kind ~= "plain" then
-            local badge = Instance.new("Frame")
-            badge.Position = UDim2.fromOffset(tsW + 4, 0)
-            badge.Size = UDim2.fromOffset(21, 21)
-            badge.BackgroundColor3 = ICONS[kind].bg
-            badge.BorderSizePixel = 0
-            badge.Parent = rowFrame
-            corner(badge, 6)
-            local glyph = Instance.new("TextLabel")
-            glyph.Size = UDim2.new(1, 0, 1, 0)
-            glyph.BackgroundTransparency = 1
-            glyph.Text = ICONS[kind].glyph
-            glyph.TextColor3 = Color3.fromRGB(255, 255, 255)
-            glyph.TextSize = 13
-            glyph.Font = Enum.Font.GothamBold
-            glyph.Parent = badge
-            textX = tsW + 32
-        end
-        local txtLbl = Instance.new("TextLabel")
-        txtLbl.Position = UDim2.fromOffset(textX, 0)
-        txtLbl.Size = UDim2.new(1, -textX, 0, 0)
-        txtLbl.AutomaticSize = Enum.AutomaticSize.Y
-        txtLbl.BackgroundTransparency = 1
-        txtLbl.Text = text
-        txtLbl.TextColor3 = Color3.fromRGB(242, 240, 255)
-        txtLbl.TextSize = 15
-        txtLbl.Font = Enum.Font.Code
-        txtLbl.TextXAlignment = Enum.TextXAlignment.Left
-        txtLbl.TextWrapped = true
-        txtLbl.Parent = rowFrame
-        rowFrame.Parent = consoleScroll
-        rows[#rows + 1] = { label = rowFrame, raw = string.lower(rawLine), kind = kind }
-        if #rows > 400 then
-            local old = rows[1]
-            table.remove(rows, 1)
-            if old.label then old.label:Destroy() end
-        end
-        refreshVis()
-        task.defer(function()
-            consoleScroll.CanvasPosition = Vector2.new(0, 1000000)
-        end)
-        if execStart and (string.find(text, "success rate", 1, true) or string.find(text, "Score:", 1, true)) then
-            local ms = (os.clock() - execStart) * 1000
-            execStart = nil
-            if settings.toast then showToast(ms) end
-        end
-    end
-    G.__qyvex_console_add = function(line)
-        if paused then
-            if #pendingLines < 300 then pendingLines[#pendingLines + 1] = line end
-            return
-        end
-        addLine(line)
-    end
-
-    btnAll.MouseButton1Click:Connect(function()
-        segMode = "all"
-        refreshSeg()
-        refreshVis()
-    end)
-    btnInfo.MouseButton1Click:Connect(function()
-        segMode = "info"
-        refreshSeg()
-        refreshVis()
-    end)
-    filterBox:GetPropertyChangedSignal("Text"):Connect(refreshVis)
-    pauseBtn.MouseButton1Click:Connect(function()
-        paused = not paused
-        pauseBtn.Text = paused and "▶" or "II"
-        if not paused then
-            local q = pendingLines
-            pendingLines = {}
-            for _, l in ipairs(q) do addLine(l) end
-        end
-    end)
-    copyBtn.MouseButton1Click:Connect(function()
-        local texts = {}
-        for _, row in ipairs(rows) do texts[#texts + 1] = row.raw end
-        pcall(function() setclipboard(table.concat(texts, "\n")) end)
-    end)
-    local function clearConsole()
-        for _, row in ipairs(rows) do
-            if row.label then row.label:Destroy() end
-        end
-        rows = {}
-        pendingLines = {}
-        allCount = 0
-        infoCount = 0
-        refreshSeg()
-    end
-    trashBtn.MouseButton1Click:Connect(clearConsole)
-    G.__qyvex_console_clear = clearConsole
-
-    local function doExecute()
-        scriptCount = scriptCount + 1
-        local myCount = scriptCount
-        execStart = os.clock()
-        local src = editorBox.Text
-        print("\001QYVEXEXEC\001" .. src)
-        selectTab("console")
-        if settings.toast then
-            task.defer(function()
-                while execStart ~= nil and (os.clock() - lastLineClock) < 1.0 and (os.clock() - execStart) < 5 do
-                    task.wait(0.2)
-                end
-                if execStart ~= nil and scriptCount == myCount then
-                    local ms = (os.clock() - execStart) * 1000
-                    execStart = nil
-                    showToast(ms)
-                end
-            end)
-        end
-    end
-    execBtn.MouseButton1Click:Connect(doExecute)
-    clrBtn.MouseButton1Click:Connect(function() editorBox.Text = "" end)
-    cpyBtn.MouseButton1Click:Connect(function()
-        pcall(function() setclipboard(editorBox.Text) end)
-    end)
-    pasteBtn.MouseButton1Click:Connect(function()
-        local ok, v = pcall(function() return getclipboard() end)
-        if ok and v then editorBox.Text = tostring(v) end
-    end)
-
-    local presets = {
-        { name = "UNC Test (remote loader)", src = "loadstring(game:HttpGet(\"https://scriptblox.com/raw/Universal-Script-UNC-Test-13114\"))()" },
-        { name = "Hello Qyvex", src = "print('hi from qyvex')" },
-        { name = "Diag Task", src = "print(\"diag-start\")\nlocal ok,e=pcall(function() task.spawn(function() print(\"spawned-ok\") end) end)\nprint(\"spawn-call\", ok, e)\nlocal ok2,e2=pcall(function() task.defer(function() print(\"deferred-ok\") end) end)\nprint(\"defer-call\", ok2, e2)\nprint(\"diag-end\")" },
-        { name = "WalkSpeed 50", src = "local p=game.Players.LocalPlayer\nlocal h=p.Character:WaitForChild('Humanoid')\nh.WalkSpeed=50\nprint('walkspeed=50')" },
-        { name = "JumpPower 100", src = "local p=game.Players.LocalPlayer\nlocal h=p.Character:WaitForChild('Humanoid')\nh.UseJumpPower=false\nh.JumpPower=100\nprint('jumppower=100')" },
-        { name = "Reset Character", src = "local h=game.Players.LocalPlayer.Character:WaitForChild('Humanoid')\nh.Health=0" },
-        { name = "TP Spawn", src = "local r=game.Players.LocalPlayer.Character:WaitForChild('HumanoidRootPart')\nlocal sp=workspace:FindFirstChildOfClass('SpawnLocation')\nif sp then r.CFrame=sp.CFrame+Vector3.new(0,5,0) end\nprint('teleported to spawn')" },
-        { name = "Fly (F to stop)", src = "local UIS=game:GetService(\"UserInputService\")\nlocal char=game.Players.LocalPlayer.Character\nlocal root=char:WaitForChild(\"HumanoidRootPart\")\nlocal bv=Instance.new(\"BodyVelocity\")\nbv.MaxForce=Vector3.new(100000,100000,100000)\nbv.Velocity=Vector3.zero\nbv.Parent=root\nlocal on=true\nlocal speed=35\nprint(\"fly on - Space up, Shift down, F to stop\")\nwhile on do\nlocal look=workspace.CurrentCamera.CFrame.LookVector\nlocal v=Vector3.new(look.X,0,look.Z)\nif v.Magnitude>0 then v=v.Unit*speed end\nif UIS:IsKeyDown(Enum.KeyCode.Space) then v=v+Vector3.new(0,speed,0) end\nif UIS:IsKeyDown(Enum.KeyCode.LeftShift) then v=v+Vector3.new(0,-speed,0) end\nbv.Velocity=v\nif UIS:IsKeyDown(Enum.KeyCode.F) then on=false end\ntask.wait()\nend\nbv:Destroy()\nprint(\"fly off\")" },
-        { name = "Open DevConsole", src = "game:GetService('StarterGui'):SetCore('DevConsoleVisible', true)" },
-    }
-    for i, preset in ipairs(presets) do
-        local b = Instance.new("TextButton")
-        b.Name = "Preset" .. i
-        b.LayoutOrder = i
-        b.Size = UDim2.new(1, -10, 0, 52)
-        b.BackgroundColor3 = Color3.fromRGB(62, 54, 88)
-        b.BackgroundTransparency = 0.15
-        b.BorderSizePixel = 0
-        b.Text = "  " .. preset.name
-        b.TextColor3 = Color3.fromRGB(255, 255, 255)
-        b.TextSize = 16
-        b.Font = Enum.Font.Gotham
-        b.TextXAlignment = Enum.TextXAlignment.Left
-        b.Parent = hubScroll
-        corner(b, 14)
-        local src = preset.src
-        b.MouseButton1Click:Connect(function()
-            editorBox.Text = src
-            selectTab("script")
-            doExecute()
-        end)
-    end
-
-    -- drag whole HUD by the center pill
-    local dragToggle = nil
-    local dragStart = nil
-    local startPos = nil
-    pill.InputBegan:Connect(function(input)
-        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
-            dragToggle = true
-            dragStart = input.Position
-            startPos = root.Position
-            input.Changed:Connect(function()
-                if input.UserInputState == Enum.UserInputState.End then
-                    dragToggle = false
-                end
-            end)
-        end
-    end)
-    UIS.InputChanged:Connect(function(input)
-        if dragToggle and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
-            local delta = input.Position - dragStart
-            root.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X, startPos.Y.Scale, startPos.Y.Offset + delta.Y)
-        end
-    end)
-
-    -- live FPS readout
-    local frames = 0
-    local acc = 0
-    local pollAcc = 0
-    RunService.Heartbeat:Connect(function(dt)
-        frames = frames + 1
-        acc = acc + dt
-        pollAcc = pollAcc + dt
-        if pollAcc >= 0.25 then
-            pollAcc = 0
-            for i = 1, 4096 do
-                local v = consoleLines[i]
-                if v ~= nil then
-                    consoleLines[i] = false
-                    addLine(tostring(v))
-                end
-            end
-        end
-        if acc >= 0.5 then
-            if settings.fps then
-                local ping = math.floor(acc / frames * 1000 + 0.5)
-                local okPing, pv = pcall(function() return game:GetService("Stats").Network.ServerStatsItem["Data Ping"]:GetValue() end)
-                if okPing and type(pv) == "number" then ping = math.floor(pv + 0.5) end
-                fpsLabel.Text = string.format("%d FPS  %d ms", math.floor(frames / acc + 0.5), ping)
-            end
-            frames = 0
-            acc = 0
-        end
-    end)
-
-    -- console capture is native-side: the print detour forwards arg1 into consoleLines
-    pcall(function() print("\001QYVEXNAT\001console", consoleLines) end)
-
-    sg.Parent = parent
-    if sg.Parent == parent then ok_ui = true end
-    return "ok qyvex-ui-v28"
-end
 add("placeid", function() return game.PlaceId end)
 add("httpget", function() return type(game.HttpGet) end)
 add("stockprobe10", function()
@@ -2186,24 +1353,18 @@ add("stockprobe10", function()
     end
     return "common=" .. table.concat(names, ",")
 end)
-add("ui_hui", function()
-    local parent = game:GetService("CoreGui")
-    if not parent then
-        local plr = game:GetService("Players").LocalPlayer
-        parent = plr and plr:FindFirstChild("PlayerGui")
-    end
-    if not parent then error("no hui parent") end
-    return mkui(parent, "QyvexUI")
-end)
-add("ui_pgui", function()
-    if ok_ui then return "skip-hui-ok" end
-    local pg = game:GetService("Players").LocalPlayer:FindFirstChild("PlayerGui")
-    return mkui(pg, "QyvexUI")
-end)
-if ok_ui then out[#out + 1] = "UI_OK" end
 return table.concat(out, " | ")
 )QYVEX";
-        static const std::string cached_bc = Luau::compile(probe, { 1, 1, 0 }, {}, &encoder);
+        static const std::string cached_bc = [&]() -> std::string {
+            try {
+                Luau::BytecodeBuilder bcb(&encoder);
+                Luau::compileOrThrow(bcb, probe, { 1, 1, 0 }, {});
+                return bcb.getBytecode();
+            } catch (const std::exception& e) {
+                LOGI("qyvex compile failed: %s", e.what());
+                return std::string();
+            }
+        }();
         const std::string& bc = bc_override ? *bc_override : cached_bc;
         // Run the probe on a fresh coroutine thread: allocations inside Instance.new
         // can realloc the outer thread's stack, dangling any saved top pointer.
@@ -2275,24 +1436,44 @@ return table.concat(out, " | ")
                 LOGI("qyvex attempt=%d rfslot=%p->%p fval0=0x%016llX rtag=%u top=%p ci=%p", attempt, (void*)rfslot, (void*)rfslot1, fv, rtag,
                     *reinterpret_cast<void**>(rbase + 0x38), *reinterpret_cast<void**>(rbase + 0x30));
             }
+            bool execOk = false;
             if (rtag == 5)
             {
                 char* str = nullptr;
                 std::memcpy(&str, rfslot1, sizeof(str));
+                bool hasStr = false;
+                std::string res;
                 if (str)
                 {
                     int len = 0;
                     std::memcpy(&len, str + 0x14, sizeof(len));
                     if (len > 0 && len < 4096)
                     {
-                        std::string res(str + 0x18, static_cast<size_t>(len));
-                        LOGI("qyvex boot attempt=%d dpcall=%d result: %s", attempt, st, res.c_str());
-                        if (!bc_override && res.find("UI_OK") != std::string::npos)
-                            success = true;
-                        if (bc_override)
+                        res.assign(str + 0x18, static_cast<size_t>(len));
+                        hasStr = true;
+                    }
+                }
+                if (hasStr)
+                {
+                    LOGI("qyvex boot attempt=%d dpcall=%d result: %s", attempt, st, res.c_str());
+                    if (!bc_override && res.find("QYVEX_OK") != std::string::npos)
+                    {
+                        success = true;
+                        g_prelude_ready.store(true);
+                    }
+                    if (bc_override)
+                    {
+                        if (st == 0)
                         {
+                            execOk = true;
                             LOGI("qyvex exec done: %.300s", res.c_str());
-                            if (st != 0 && g_console_table)
+                            helpers::jni::ui_log("Result: " + res, false);
+                        }
+                        else
+                        {
+                            LOGI("qyvex exec error st=%d: %.300s", st, res.c_str());
+                            helpers::jni::ui_log("Error: " + res, false);
+                            if (g_console_table)
                             {
                                 const int slot = (g_console_count.fetch_add(1) % 4096) + 1;
                                 unsigned char tvv[16];
@@ -2302,11 +1483,28 @@ return table.concat(out, " | ")
                         }
                     }
                 }
+                else if (bc_override)
+                {
+                    LOGI("qyvex boot attempt=%d dpcall=%d result tag=%u", attempt, st, rtag);
+                    if (st == 0)
+                        execOk = true;
+                    else
+                        helpers::jni::ui_log("Script error (status " + std::to_string(st) + ")", false);
+                }
             }
             else
             {
                 LOGI("qyvex boot attempt=%d dpcall=%d result tag=%u", attempt, st, rtag);
+                if (bc_override)
+                {
+                    if (st == 0)
+                        execOk = true;
+                    else
+                        helpers::jni::ui_log("Script error (status " + std::to_string(st) + ")", false);
+                }
             }
+            if (bc_override && execOk)
+                helpers::jni::ui_log("Successfully executed script", false);
             // keep exec caps in the default slot permanently: UI handlers and
             // executed scripts run outside this detour window with null proto caps.
             (void)def_old;
@@ -2509,6 +1707,12 @@ return table.concat(out, " | ")
     bool exec_source_on_thread(lua_State* L, void* ex, unsigned long long caps, const std::string& src)
     {
         static boot_encoder_t enc;
+        // User/UI scripts rely on globals installed by the prelude (getgenv,
+        // identifyexecutor, hooks, etc.). Roblox threads can carry distinct
+        // global environments, so ensure the prelude exists on this L's env
+        // before every run; the Lua probe returns immediately when present.
+        if (!run_boot_probe(L, ex, caps))
+            LOGI("qyvex prelude init failed before exec");
         static const char httpmarker[] = "\001QYVEXHTTP\001";
         const size_t hlen = sizeof(httpmarker) - 1;
         if (src.size() > hlen && std::memcmp(src.data(), httpmarker, hlen) == 0)
@@ -2528,14 +1732,93 @@ return table.concat(out, " | ")
                 LOGI("qyvex http compile empty url=%.120s", url.c_str());
             return true;
         }
-        const std::string bc2 = Luau::compile(src, { 1, 1, 0 }, {}, &enc);
+        std::string bc2;
+        try
+        {
+            Luau::BytecodeBuilder bcb(&enc);
+            Luau::compileOrThrow(bcb, src, { 1, 1, 0 }, {});
+            bc2 = bcb.getBytecode();
+        }
+        catch (const std::exception& e)
+        {
+            LOGI("qyvex exec compile error: %.300s", e.what());
+            helpers::jni::ui_log(std::string("Compile error: ") + e.what(), false);
+            return true;
+        }
         if (bc2.empty())
         {
             LOGI("qyvex exec compile empty len=%zu", src.size());
+            helpers::jni::ui_log("Compile error: empty bytecode", false);
             return true;
         }
         run_boot_probe(L, ex, caps, &bc2, "=qyvex_exec");
         return true;
+    }
+
+    bool get_exec_context(lua_State* L, void*& ex, unsigned long long& caps)
+    {
+        ex = nullptr;
+        caps = 0;
+        if (!L)
+            return false;
+        char* const base = reinterpret_cast<char*>(L);
+        std::memcpy(&ex, base + internal::lua_State::userdata, sizeof(ex));
+        if (!ex)
+            return false;
+        std::memcpy(&caps, static_cast<const char*>(ex) + internal::LuauState::capabilities, sizeof(caps));
+        return caps != 0;
+    }
+
+    bool drain_pending_exec(lua_State* L)
+    {
+        if (!L || !g_luau_load_orig || g_running.load())
+            return false;
+        if (g_pending_count.load(std::memory_order_relaxed) <= 0)
+            return false;
+        if (g_draining.exchange(true))
+            return false;
+        struct DrainingGuard { ~DrainingGuard() { g_draining.store(false); } };
+        DrainingGuard guard;
+        void* ex = nullptr;
+        unsigned long long caps = 0;
+        if (!get_exec_context(L, ex, caps))
+        {
+            LOGI("qyvex drain skipped: no exec context");
+            return false;
+        }
+        int ran = 0;
+        for (int i = 0; i < 8; ++i)
+        {
+            std::string next;
+            {
+                std::lock_guard<std::mutex> lock(g_pending_mutex);
+                if (g_pending_exec.empty())
+                    break;
+                next = std::move(g_pending_exec.front());
+                g_pending_exec.erase(g_pending_exec.begin());
+                g_pending_count.store(static_cast<int>(g_pending_exec.size()), std::memory_order_relaxed);
+            }
+            if (next.empty())
+                continue;
+            LOGI("qyvex exec drain len=%zu", next.size());
+            exec_source_on_thread(L, ex, caps, next);
+            ++ran;
+        }
+        return ran > 0;
+    }
+
+    using luaD_call_t = void (*)(lua_State*, void*, int, int);
+    luaD_call_t g_luad_call_orig{ nullptr };
+
+    void luaD_call_detour(lua_State* L, void* func, int nresults, int flags)
+    {
+        // This detour runs on every Lua call: check the queue flag first so
+        // the common path is a single relaxed load and a not-taken branch.
+        if (g_pending_count.load(std::memory_order_relaxed) > 0 && L
+            && !g_running.load(std::memory_order_relaxed)
+            && !g_draining.load(std::memory_order_relaxed))
+            drain_pending_exec(L);
+        g_luad_call_orig(L, func, nresults, flags);
     }
 
     bool try_exec_marker(lua_State* L)
@@ -2563,7 +1846,6 @@ return table.concat(out, " | ")
             out.assign(str + 0x18, static_cast<size_t>(len));
             return true;
         };
-        const int dbg = g_print_dbg.fetch_add(1);
         std::string full;
         bool have = false;
         unsigned char* winSlot = nullptr;
@@ -2573,21 +1855,27 @@ return table.concat(out, " | ")
             {
                 have = true;
                 winSlot = cand[i];
-                if (dbg < 8)
-                {
-                    char preview[48] = {};
-                    const int n = static_cast<int>(full.size() < 40 ? full.size() : 40);
-                    for (int j = 0; j < n; ++j)
-                    {
-                        const unsigned char c = static_cast<unsigned char>(full[static_cast<size_t>(j)]);
-                        preview[j] = (c >= 32 && c < 127) ? static_cast<char>(c) : '.';
-                    }
-                    LOGI("qyvex printdbg call=%d slot%d preview=%.40s", dbg, i, preview);
-                }
             }
         }
         if (!have)
             return false;
+        // Native marker protocol only: regular Roblox/script prints skip the
+        // argument scanning below, keeping the print hook cheap.
+        static const char qyvexPrefix[] = "\001QYVEX";
+        if (full.size() < sizeof(qyvexPrefix) - 1 || std::memcmp(full.data(), qyvexPrefix, sizeof(qyvexPrefix) - 1) != 0)
+            return false;
+        static const char pumpMarker[] = "\001QYVEXNAT\001pump";
+        if (full.size() == sizeof(pumpMarker) - 1 && std::memcmp(full.data(), pumpMarker, sizeof(pumpMarker) - 1) == 0)
+        {
+            // Prelude heartbeat: runs on a Roblox-scheduled Lua thread so
+            // queued scripts execute within ~150ms without polling C hooks.
+            // Only drain once the prelude exists: initializing it from inside
+            // luaB_print re-enters Roblox's Lua stack mid-call and corrupts
+            // it. Prelude init happens on the luau_load/deserialize hooks.
+            if (g_prelude_ready.load(std::memory_order_acquire))
+                drain_pending_exec(L);
+            return true;
+        }
         struct ObjArg
         {
             unsigned int tag;
@@ -2999,6 +2287,13 @@ return table.concat(out, " | ")
                 return objArgs[i].ptr;
             };
             unsigned char tv[16];
+            if (op == "uilog" && objArgs.size() >= 1)
+            {
+                std::string msg;
+                if (arg_string(0, msg) && !msg.empty())
+                    helpers::jni::ui_log(msg, false);
+                return true;
+            }
             if (op == "iscclosure" && objArgs.size() >= 2)
             {
                 bool v = false;
@@ -3891,12 +3186,16 @@ return table.concat(out, " | ")
         const size_t mlen = sizeof(marker) - 1;
         if (full.size() <= mlen || std::memcmp(full.data(), marker, mlen) != 0)
         {
-            if (g_console_table && have && winSlot && full.rfind("\001QYVEX", 0) != 0)
+            if (have && full.rfind("\001QYVEX", 0) != 0)
             {
-                const int slot = (g_console_count.fetch_add(1) % 4096) + 1;
-                unsigned char tvv[16];
-                std::memcpy(tvv, winSlot, 16);
-                results_set(g_console_table, slot, tvv);
+                helpers::jni::ui_log(full, true);
+                if (g_console_table && winSlot)
+                {
+                    const int slot = (g_console_count.fetch_add(1) % 4096) + 1;
+                    unsigned char tvv[16];
+                    std::memcpy(tvv, winSlot, 16);
+                    results_set(g_console_table, slot, tvv);
+                }
             }
             return false;
         }
@@ -3919,6 +3218,7 @@ return table.concat(out, " | ")
             {
                 LOGI("qyvex exec queued len=%zu", src.size());
                 g_pending_exec.push_back(std::move(src));
+                g_pending_count.store(static_cast<int>(g_pending_exec.size()), std::memory_order_relaxed);
             }
             return true;
         }
@@ -3931,19 +3231,7 @@ return table.concat(out, " | ")
         if (!ex || caps == 0)
             return false;
         exec_source_on_thread(L, ex, caps, src);
-        for (int i = 0; i < 4; ++i)
-        {
-            std::string next;
-            {
-                std::lock_guard<std::mutex> lock(g_pending_mutex);
-                if (g_pending_exec.empty())
-                    break;
-                next = std::move(g_pending_exec.front());
-                g_pending_exec.erase(g_pending_exec.begin());
-            }
-            LOGI("qyvex exec drain len=%zu", next.size());
-            exec_source_on_thread(L, ex, caps, next);
-        }
+        drain_pending_exec(L);
         return true;
     }
 
@@ -3951,63 +3239,109 @@ return table.concat(out, " | ")
     {
         if (try_exec_marker(L))
             return 0;
+        drain_pending_exec(L);
         return g_print_orig(L);
     }
 
     int luau_load_detour(lua_State* L, const char* chunkname, const char* data, size_t size, int env)
     {
-        const int idx = g_luau_load_count.fetch_add(1);
-        char* base = reinterpret_cast<char*>(L);
-        void* extraspace{ nullptr };
-        unsigned long long caps{ 0 };
-        if (L)
-        {
-            std::memcpy(&extraspace, base + internal::lua_State::userdata, sizeof(extraspace));
-            if (extraspace)
-                std::memcpy(&caps, reinterpret_cast<const char*>(extraspace) + internal::LuauState::capabilities, sizeof(caps));
-        }
-        if (idx < 16 && L)
-        {
-            const unsigned char* bytes = reinterpret_cast<const unsigned char*>(data);
-            LOGI("luau_load[%d] L=%p ex=%p caps=0x%llX env=%d size=%zu name=%s hdr=%02X %02X %02X %02X %02X %02X",
-                idx, static_cast<void*>(L), extraspace, caps, env, size, chunkname ? chunkname : "(null)",
-                size > 0 ? bytes[0] : 0, size > 1 ? bytes[1] : 0, size > 2 ? bytes[2] : 0,
-                size > 3 ? bytes[3] : 0, size > 4 ? bytes[4] : 0, size > 5 ? bytes[5] : 0);
-        }
-
         const int rc = g_luau_load_orig(L, chunkname, data, size, env);
-
-        if (L && rc == 0 && caps != 0 && extraspace && (idx % 20 == 0) && idx < 20000)
-            run_boot_probe(L, extraspace, caps);
+        if (!L || rc != 0)
+            return rc;
+        // Hot path: nothing queued and the one-shot prelude bootstrap already
+        // done -> return immediately without touching the Lua state memory.
+        const bool need_drain = g_pending_count.load(std::memory_order_relaxed) > 0;
+        const bool need_boot = !g_prelude_ready.load(std::memory_order_acquire);
+        if (!need_drain && !need_boot)
+            return rc;
+        char* const base = reinterpret_cast<char*>(L);
+        void* extraspace = nullptr;
+        std::memcpy(&extraspace, base + internal::lua_State::userdata, sizeof(extraspace));
+        if (!extraspace)
+            return rc;
+        if (need_drain)
+            drain_pending_exec(L);
+        if (need_boot)
+        {
+            unsigned long long caps = 0;
+            std::memcpy(&caps, static_cast<const char*>(extraspace) + internal::LuauState::capabilities, sizeof(caps));
+            if (caps != 0 && run_boot_probe(L, extraspace, caps))
+                g_prelude_ready.store(true, std::memory_order_release);
+        }
         return rc;
     }
 
     void deserialize_detour(lua_State* L, void* ls)
     {
         g_deserialize_orig(L, ls);
-        if (!L || !ls || g_running.load())
+        if (!L || !ls)
+            return;
+        const bool need_boot = !g_prelude_ready.load(std::memory_order_acquire);
+        const bool need_drain = g_pending_count.load(std::memory_order_relaxed) > 0;
+        if (!need_boot && !need_drain)
+            return;
+        if (g_running.load(std::memory_order_relaxed))
             return;
         int result = -1;
         std::memcpy(&result, static_cast<const char*>(ls) + 0x34, sizeof(result));
         if (result != 0)
             return;
-        const int dc = g_deser_count.fetch_add(1);
-        if ((dc % 10) != 0)
-            return;
         char* const base = reinterpret_cast<char*>(L);
         char* const top = *reinterpret_cast<char**>(base + 0x38);
+        if (!top)
+            return;
         unsigned int tag = 0;
         std::memcpy(&tag, top - 0x10 + 0xC, sizeof(tag));
         if (tag != 7)
             return;
         void* extraspace = nullptr;
-        unsigned long long caps = 0;
         std::memcpy(&extraspace, base + internal::lua_State::userdata, sizeof(extraspace));
-        if (extraspace)
+        if (!extraspace)
+            return;
+        if (need_boot)
+        {
+            // First deserialized script bootstraps the prelude from a safe
+            // hook boundary, before the pump can start draining scripts.
+            unsigned long long caps = 0;
             std::memcpy(&caps, static_cast<const char*>(extraspace) + internal::LuauState::capabilities, sizeof(caps));
-        if (extraspace && caps != 0 && g_luau_load_orig)
-            run_boot_probe(L, extraspace, caps);
+            if (caps != 0 && run_boot_probe(L, extraspace, caps))
+                g_prelude_ready.store(true, std::memory_order_release);
+        }
+        if (need_drain && !g_running.load(std::memory_order_relaxed))
+            drain_pending_exec(L);
     }
+}
+
+extern "C" __attribute__((visibility("default"))) void qyvex_native_enqueue_exec(const char* script)
+{
+    if (!script)
+        return;
+    const size_t len = std::strlen(script);
+    if (len == 0)
+        return;
+    if (len > 1024u * 1024u)
+    {
+        LOGI("qyvex exec reject too large len=%zu", len);
+        return;
+    }
+    std::string src(script, len);
+    std::lock_guard<std::mutex> lock(g_pending_mutex);
+    if (g_pending_exec.size() >= 16)
+    {
+        LOGI("qyvex exec queue full, dropping len=%zu", len);
+        return;
+    }
+    for (const std::string& q : g_pending_exec)
+    {
+        if (q == src)
+        {
+            LOGI("qyvex exec duplicate ignored len=%zu", len);
+            return;
+        }
+    }
+    g_pending_exec.push_back(std::move(src));
+    g_pending_count.store(static_cast<int>(g_pending_exec.size()), std::memory_order_relaxed);
+    LOGI("qyvex exec enqueued len=%zu", len);
 }
 
 void* ScriptContext_OnServiceProvider_orig{ nullptr };
@@ -4146,6 +3480,10 @@ auto rbx::hooks::attach() -> void
         const auto ptarget = reinterpret_cast<void*>(config::roblox_base + 0x46b614c);
         const auto prc = DobbyHook(ptarget, (void*)print_detour, (void**)&g_print_orig);
         LOGI("luaB_print hook at %p -> rc=%d orig=%p", ptarget, prc, (void*)g_print_orig);
+
+        const auto ctarget = reinterpret_cast<void*>(config::roblox_base + 0x2476058);
+        const auto crc = DobbyHook(ctarget, (void*)luaD_call_detour, (void**)&g_luad_call_orig);
+        LOGI("luaD_call hook at %p -> rc=%d orig=%p", ctarget, crc, (void*)g_luad_call_orig);
 
 
     }

@@ -32,3 +32,5 @@ noxhub_crack/
 
 *.class
 .androidide/
+__pycache__/
+*.pyc

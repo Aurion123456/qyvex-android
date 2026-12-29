@@ -44,19 +44,15 @@ std::string managers::files::get_asset_path( )
 
 void managers::files::create_sandbox_dirs()
 {
-    const auto env = helpers::jni::get_env( );
-    
-    jmethodID get_storage_path = env->GetStaticMethodID(helpers::jni::JniUtils_clazz, PH_O("get_storage_path"), PH_O("()Ljava/lang/String;"));
-    jstring res = (jstring)env->CallStaticObjectMethod(helpers::jni::JniUtils_clazz, get_storage_path);
-    
-    jboolean blnIsCopy;
-    std::string storage_path = env->GetStringUTFChars(res, &blnIsCopy);
-    
-    jmethodID get_data_dir = env->GetStaticMethodID(helpers::jni::JniUtils_clazz, PH_O("get_data_dir"), PH_O("()Ljava/lang/String;"));
-    jstring res_d = (jstring)env->CallStaticObjectMethod(helpers::jni::JniUtils_clazz, get_data_dir);
-    
-    std::string roblox_data_asset_path = env->GetStringUTFChars(res_d, &blnIsCopy);
-    
+    std::string storage_path = helpers::jni::get_storage_path();
+    std::string roblox_data_asset_path = helpers::jni::get_data_dir();
+
+    if (storage_path.empty())
+    {
+        LOGE("storage path unresolved; sandbox dirs skipped");
+        return;
+    }
+
     LOGI("storage path is %s", storage_path.data());
 
     sandbox_path = storage_path + "/" + config::agent;
