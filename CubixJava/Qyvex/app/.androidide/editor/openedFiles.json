@@ -1,0 +1,65 @@
+{
+  "allFiles": [
+    {
+      "file": "/storage/emulated/0/AndroidIDEProjects/Cubix/app/src/main/java/com/cubix/JniUtils.java",
+      "selection": {
+        "end": {
+          "column": 15,
+          "index": 15,
+          "line": 0
+        },
+        "start": {
+          "column": 15,
+          "index": 15,
+          "line": 0
+        }
+      }
+    },
+    {
+      "file": "/storage/emulated/0/AndroidIDEProjects/Cubix/app/build.gradle.kts",
+      "selection": {
+        "end": {
+          "column": 0,
+          "index": 0,
+          "line": 0
+        },
+        "start": {
+          "column": 0,
+          "index": 0,
+          "line": 0
+        }
+      }
+    },
+    {
+      "file": "/storage/emulated/0/AndroidIDEProjects/Cubix/app/src/main/java/com/cubix/Main.java",
+      "selection": {
+        "end": {
+          "column": 0,
+          "index": 0,
+          "line": 0
+        },
+        "start": {
+          "column": 0,
+          "index": 0,
+          "line": 0
+        }
+      }
+    },
+    {
+      "file": "/storage/emulated/0/AndroidIDEProjects/Cubix/app/src/main/java/com/cubix/MainActivity.java",
+      "selection": {
+        "end": {
+          "column": 13,
+          "index": 13,
+          "line": 0
+        },
+        "start": {
+          "column": 13,
+          "index": 13,
+          "line": 0
+        }
+      }
+    }
+  ],
+  "selectedFile": "/storage/emulated/0/AndroidIDEProjects/Cubix/app/src/main/java/com/cubix/MainActivity.java"
+}

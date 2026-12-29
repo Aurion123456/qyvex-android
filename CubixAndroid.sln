@@ -1,0 +1,39 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 16
+VisualStudioVersion = 16.0.34902.97
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "CubixAndroid", "CubixAndroid", "{12CF295B-7233-4D6D-8A68-152E26EC4E40}"
+EndProject
+Project("{39E2626F-3545-4960-A6E8-258AD8476CE5}") = "CubixAndroid.Packaging", "CubixAndroid\CubixAndroid.Packaging\CubixAndroid.Packaging.androidproj", "{F40C4830-E95A-4549-8AE0-B23C49FC41B8}"
+EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "CubixAndroid.NativeActivity", "CubixAndroid\CubixAndroid.NativeActivity\CubixAndroid.NativeActivity.vcxproj", "{4FC6C6C3-0147-4240-8ACE-339AC0279B30}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|ARM64 = Debug|ARM64
+		Release|ARM64 = Release|ARM64
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{F40C4830-E95A-4549-8AE0-B23C49FC41B8}.Debug|ARM64.ActiveCfg = Debug|ARM64
+		{F40C4830-E95A-4549-8AE0-B23C49FC41B8}.Debug|ARM64.Build.0 = Debug|ARM64
+		{F40C4830-E95A-4549-8AE0-B23C49FC41B8}.Debug|ARM64.Deploy.0 = Debug|ARM64
+		{F40C4830-E95A-4549-8AE0-B23C49FC41B8}.Release|ARM64.ActiveCfg = Release|ARM64
+		{F40C4830-E95A-4549-8AE0-B23C49FC41B8}.Release|ARM64.Build.0 = Release|ARM64
+		{F40C4830-E95A-4549-8AE0-B23C49FC41B8}.Release|ARM64.Deploy.0 = Release|ARM64
+		{4FC6C6C3-0147-4240-8ACE-339AC0279B30}.Debug|ARM64.ActiveCfg = Debug|ARM64
+		{4FC6C6C3-0147-4240-8ACE-339AC0279B30}.Debug|ARM64.Build.0 = Debug|ARM64
+		{4FC6C6C3-0147-4240-8ACE-339AC0279B30}.Release|ARM64.ActiveCfg = Release|ARM64
+		{4FC6C6C3-0147-4240-8ACE-339AC0279B30}.Release|ARM64.Build.0 = Release|ARM64
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{F40C4830-E95A-4549-8AE0-B23C49FC41B8} = {12CF295B-7233-4D6D-8A68-152E26EC4E40}
+		{4FC6C6C3-0147-4240-8ACE-339AC0279B30} = {12CF295B-7233-4D6D-8A68-152E26EC4E40}
+	EndGlobalSection
+	GlobalSection(ExtensibilityGlobals) = postSolution
+		SolutionGuid = {33B7DF72-B5CB-4FEB-861F-F8E729FF1A99}
+	EndGlobalSection
+EndGlobal

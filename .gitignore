@@ -1,0 +1,31 @@
+# Build outputs and binaries (rebuild them, do not commit)
+*.so
+*.apk
+*.zip
+*.dll
+bin/
+obj/
+.vs/
+packages/
+.gradle/
+*.cache
+*.recipe
+*.user
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.idb
+*.opendb
+*.VC.db
+*.vcxproj.FileListAbsolute.txt
+CubixAndroid/CubixAndroid.Packaging/ARM64/
+CubixAndroid/CubixAndroid.Packaging/ARM/
+CubixJava/Qyvex/app/build/
+CubixJava/Qyvex/.gradle/
+release/*.apk
+release/*.so
+release/*.zip
+
+# Unrelated local tooling (not part of Qyvex)
+noxhub_crack/
