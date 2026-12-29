@@ -1,61 +1,63 @@
-Qyvex pour LDPlayer (Roblox Android x86_64)
+Qyvex for LDPlayer (Roblox Android x86_64)
 ============================================
 
-PREREQUIS (obligatoires, sinon ca crash ou rien ne se passe)
-------------------------------------------------------------
-1. LDPlayer 14 (Android 14, x86_64), instance 64 bits.
-2. Root active dans LDPlayer : Parametres LDPlayer > Autres > Root (activer),
-   puis redemarrer l'instance.
-3. Roblox version EXACTE 2.750.0.2046 (les offsets du module sont pour cette
-   version precise). Une autre version de Roblox = crash ou pas d'injection.
-   Desactive les mises a jour auto du Play Store pour Roblox si possible.
-4. SELinux en permissif (le mode root de LDPlayer le fait en general).
-5. adb accessible (fourni avec LDPlayer, ou decouvert automatiquement).
+REQUIREMENTS (mandatory, otherwise it crashes or does nothing)
+---------------------------------------------------------------
+1. LDPlayer 14 (Android 14, x86_64 instance).
+2. Root enabled in LDPlayer: LDPlayer Settings > Other > Root (enable),
+   then restart the instance.
+3. Roblox version EXACTLY 2.750.0.2046 (module offsets are for this
+   precise version). Any other Roblox version = crash or no injection.
+   Disable Play Store auto-updates for Roblox if possible.
+4. SELinux permissive (LDPlayer root mode normally ensures this).
+5. adb reachable (bundled with LDPlayer, or auto-detected).
 
-INSTALLATION (methode APK recommandee)
----------------------------------------
-1. Lance ton emulateur LDPlayer, connecte-toi a Roblox une premiere fois
-   normalement (verifie que tu es bien en 2.750.0.2046 dans le Play Store).
-2. Installe Qyvex.apk sur l'emulateur (glisser-deposer dans LDPlayer, ou
+INSTALLATION (recommended APK method)
+-------------------------------------
+1. Start your LDPlayer emulator, sign in to Roblox once normally
+   (verify you are on 2.750.0.2046 in the Play Store).
+2. Install Qyvex.apk on the emulator (drag-and-drop into LDPlayer, or
    adb install Qyvex.apk).
-3. Ouvre l'app Qyvex depuis l'ecran d'accueil, touche
-   "Lancer Qyvex sur Roblox" (accorde le root si demande).
-4. Attends ~30 secondes dans Roblox : le menu Qyvex apparait en jeu
-   (barre en haut + panneau console).
-   Crash au premier lancement = relance l'app 2-3 fois (race connue).
+3. Open the Qyvex app from the home screen and tap
+   "Launch Qyvex on Roblox" (grant root if prompted).
+4. Wait ~30 seconds in Roblox: the Qyvex menu appears in game
+   (top bar + console panel).
+   A crash on the very first launch is normal (known startup race):
+   relaunch the app 2-3 times.
 
-INSTALLATION (methode adb, alternative)
----------------------------------------
-1. Double-clique sur install.bat (dans ce dossier).
-2. Attends ~30 secondes apres le lancement de Roblox : le menu Qyvex
-   apparait en jeu (barre en haut + panneau console).
+INSTALLATION (adb method, alternative)
+--------------------------------------
+1. Double-click install.bat (in this folder).
+2. Wait ~30 seconds after Roblox launches: the Qyvex menu appears
+   in game (top bar + console panel).
 
-UTILISATION
------------
-- Onglet </> (haut-centre) : editeur. Colle/tape ton script, bouton Execute.
-- Onglet console (>_) : logs des scripts executes + prints du jeu.
-- Onglet nuage : scripts de demonstration (dont le loader UNC distant).
-- Onglet engrenage : reglages (compteur FPS, horodatages, toast de fin).
-- Bouton X (rond bleu pres du logo) : masque l'UI, pastille Qyvex pour rouvrir.
-- Les loaders distants marchent : loadstring(game:HttpGet("https://..."))()
+USAGE
+-----
+- </> tab (top center): editor. Paste/type your script, Execute button.
+- Console tab (>_): logs of executed scripts + game prints.
+- Cloud tab: demo scripts (including the remote UNC loader).
+- Gear tab: settings (FPS counter, timestamps, finish toast).
+- Round X button next to the logo: hides the UI (Qyvex chip to reopen).
+- Remote loaders work: loadstring(game:HttpGet("https://..."))()
 
-DEPANNAGE
----------
-- Crash au demarrage (Roblox se ferme tout seul au lancement) :
-  relance launch_rbx.sh / install.bat 2-3 fois. C'est une race connue au
-  demarrage du moteur, ca finit par passer.
-- Aucun menu / pas d'injection : tu as lance Roblox depuis son icone.
-  Le chargement de Qyvex passe par le script (wrap LD_PRELOAD consomme a
-  chaque lancement). Relance via install.bat.
-- Menu present mais Execute ne fait rien : onglet </> d'abord, verifie que
-  ton script est bien dans l'editeur, puis Execute (bas a gauche du panneau).
-  Les erreurs de script s'affichent dans l'onglet Console.
-- Autre version de Roblox installee : desinstalle et reinstalle la
-  2.750.0.2046 (APK x86_64), puis relance install.bat.
+TROUBLESHOOTING
+---------------
+- Crash on launch (Roblox closes by itself at startup):
+  relaunch the script/app 2-3 times. Known race at engine startup,
+  it eventually passes.
+- No menu / no injection: you launched Roblox from its normal icon.
+  Injection goes through the script (LD_PRELOAD wrap is consumed at
+  every launch). Always relaunch via the APK app / install.bat.
+- Menu present but Execute does nothing: open the </> tab first, check
+  your script is in the editor, then Execute (bottom-left of the panel).
+  Script errors are shown in the Console tab.
+- A different Roblox version is installed: uninstall it and install
+  2.750.0.2046 (x86_64 APK), then rerun install.
 
-CONTENU DU PACKAGE
-------------------
-- libQyvex.so      : le module d'injection (a pousser dans /data/local/tmp/)
-- launch_rbx.sh    : lanceur (pose le wrap LD_PRELOAD puis demarre Roblox)
-- install.bat      : installateur Windows en un double-clic
-- README.txt       : ce fichier
+PACKAGE CONTENTS
+----------------
+- Qyvex.apk        : installer app (recommended)
+- libQyvex.so      : injection module (pushed to /data/local/tmp/)
+- launch_rbx.sh    : launcher (sets the LD_PRELOAD wrap, starts Roblox)
+- install.bat      : one-double-click Windows installer
+- README.txt       : this file

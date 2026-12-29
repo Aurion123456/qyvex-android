@@ -5,4 +5,4 @@ getprop wrap.com.roblox.client
 am force-stop com.roblox.client
 sleep 1
 am start -n com.roblox.client/.startup.LauncherAliasMain
-echo "Qyvex: Roblox lance avec injection. Si crash au demarrage, relance ce script (2-3 essais)."
+echo "Qyvex: Roblox launched with injection. If it crashes on startup, re-run this script (2-3 tries)."

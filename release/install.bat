@@ -11,33 +11,33 @@ if not defined ADB (
   where adb.exe >nul 2>&1 && set "ADB=adb.exe"
 )
 if not defined ADB (
-  echo [ERREUR] adb.exe introuvable. Installe LDPlayer ou ajoute adb a ton PATH.
+  echo [ERROR] adb.exe not found. Install LDPlayer or add adb to your PATH.
   pause
   exit /b 1
 )
-echo ADB utilise : %ADB%
+echo Using ADB: %ADB%
 %ADB% devices
 echo.
-echo Envoi de libQyvex.so sur l'emulateur...
+echo Pushing libQyvex.so to the emulator...
 %ADB% push "%~dp0libQyvex.so" /data/local/tmp/libQyvex.so
 if errorlevel 1 (
-  echo [ERREUR] push libQyvex.so echoue. Emulateur connecte ? adb devices doit montrer emulator-5554 device.
+  echo [ERROR] pushing libQyvex.so failed. Is the emulator connected? adb devices must show an emulator-5554 device.
   pause
   exit /b 1
 )
-echo Envoi du lanceur...
+echo Pushing the launcher...
 %ADB% push "%~dp0launch_rbx.sh" /data/local/tmp/launch_rbx.sh
 %ADB% shell "su -c 'chmod 755 /data/local/tmp/launch_rbx.sh'"
 echo.
-echo Lancement de Roblox avec Qyvex...
+echo Launching Roblox with Qyvex...
 %ADB% shell "su -c 'sh /data/local/tmp/launch_rbx.sh'"
 echo.
-echo Attends ~30 secondes dans Roblox : le menu Qyvex apparait en jeu.
-echo Onglet ^</^> en haut au centre = editeur de scripts. Onglet console = logs.
+echo Wait ~30 seconds in Roblox: the Qyvex menu appears in game.
+echo Tab ^</^> at the top center = script editor. Console tab = logs.
 echo.
-echo [IMPORTANT] Crash au tout premier lancement = normal (race connue au demarrage).
-echo Relance ce .bat 2-3 fois si besoin, ca finit par passer.
+echo [IMPORTANT] A crash on the very first launch is normal (known startup race).
+echo Re-run this .bat 2-3 times if needed, it eventually works.
 echo.
-echo [IMPORTANT] Toujours lancer Roblox via ce .bat / launch_rbx.sh.
-echo Lancer Roblox depuis son icone normale n'injecte PAS Qyvex.
+echo [IMPORTANT] Always launch Roblox through this .bat / launch_rbx.sh.
+echo Launching Roblox from its normal icon does NOT inject Qyvex.
 pause
