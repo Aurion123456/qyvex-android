@@ -645,9 +645,9 @@
     <ClInclude Include="third-party\vulkan\vulkan\vulkan_xlib.h" />
     <ClInclude Include="third-party\vulkan\vulkan\vulkan_xlib_xrandr.h" />
     <ClInclude Include="third-party\xxhash\xxhash\xxhash.h" />
-    <ClInclude Include="third-party\zstd\include\zstd\zdict.h" />
-    <ClInclude Include="third-party\zstd\include\zstd\zstd.h" />
-    <ClInclude Include="third-party\zstd\include\zstd\zstd_errors.h" />
+    <ClInclude Include="third-party\zstd\zstd\zdict.h" />
+    <ClInclude Include="third-party\zstd\zstd\zstd.h" />
+    <ClInclude Include="third-party\zstd\zstd\zstd_errors.h" />
     <ClInclude Include="third-party\zstd\zstd\common\bits.h" />
     <ClInclude Include="third-party\zstd\zstd\common\bitstream.h" />
     <ClInclude Include="third-party\zstd\zstd\common\compiler.h" />

@@ -312,9 +312,9 @@
     <ClInclude Include="luau\Compiler\include\Luau\BytecodeBuilder.h" />
     <ClInclude Include="luau\Compiler\include\Luau\Compiler.h" />
     <ClInclude Include="third-party\include\base64.hpp" />
-    <ClInclude Include="third-party\zstd\include\zstd\zdict.h" />
-    <ClInclude Include="third-party\zstd\include\zstd\zstd.h" />
-    <ClInclude Include="third-party\zstd\include\zstd\zstd_errors.h" />
+    <ClInclude Include="third-party\zstd\zstd\zdict.h" />
+    <ClInclude Include="third-party\zstd\zstd\zstd.h" />
+    <ClInclude Include="third-party\zstd\zstd\zstd_errors.h" />
     <ClInclude Include="roblox\reflection\bytecode.hpp" />
     <ClInclude Include="managers\hooks\hooks.hpp" />
     <ClInclude Include="third-party\ixwebsocket\ixwebsocket\IXBase64.h" />
