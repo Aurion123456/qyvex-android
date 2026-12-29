@@ -30,13 +30,20 @@ namespace rbx::update {
         // FILL: no exact entry in internal.h; old dump RVA kept as fallback.
         constexpr int64_t fire_touch_interest = android_dump::FireTouchInterest;
 
-        // --- 2.750.0.2046 dump: Luau ---
+        // --- Luau (x86_64 2.750.0.2046 dump / ARM64 2.750.2046 RVAs) ---
+#if defined(__aarch64__)
+        constexpr int64_t rbx_luau_load = android_dump::LuauLoad;
+        constexpr int64_t rbx_luau_execute = android_dump::LuauExecute;
+        constexpr int64_t rbx_luaD_throw = android_dump::luaD_throw;
+        constexpr int64_t rbx_luaD_rawrunprotected = android_dump::luaD_rawrunprotected;
+#else
         constexpr int64_t rbx_luau_load = internal::Luau::luau_load;
         // FILL: bytecodeEntry is the closest match to luau_execute in internal.h.
         constexpr int64_t rbx_luau_execute = internal::Luau::bytecodeEntry;
         constexpr int64_t rbx_luaD_throw = internal::Luau::throw_fn;
         // FILL: pcall_protected is the closest match to luaD_rawrunprotected.
         constexpr int64_t rbx_luaD_rawrunprotected = internal::Luau::pcall_protected;
+#endif
         // FILL: no LuaCStep entry in 2.750.0.2046 dump; android_dump fallback.
         constexpr int64_t rbx_luaC_step = android_dump::LuaCStep;
 

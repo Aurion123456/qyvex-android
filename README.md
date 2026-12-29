@@ -1,12 +1,13 @@
 # Qyvex
 
 Qyvex is a Roblox Android executor shipped as a **patched Roblox APK** for
-**unrooted x86_64 devices** (LDPlayer / Android 14). The patched Roblox
-`libroblox.so` loads `libQyvex.so` at startup; a small Java/JNI bridge and an
-embedded WebView render the Aetheric UI (Home, Hub, Executor, Logs, Settings)
-over the running game and execute Luau natively inside Roblox's Luau VM.
+**unrooted Android devices** — real phones (`arm64-v8a`) and x86_64 emulators
+(LDPlayer / Android 14). The patched Roblox `libroblox.so` loads `libQyvex.so`
+at startup; a small Java/JNI bridge and an embedded WebView render the Aetheric
+UI (Home, Hub, Executor, Logs, Settings) over the running game and execute
+Luau natively inside Roblox's Luau VM.
 
-> **Roblox version locked: `2.750.0.2046` (x86_64).**
+> **Roblox version locked: `2.750.0.2046` (arm64-v8a + x86_64).**
 > Every offset/RVA in the native module targets this exact build. Any other
 > Roblox version will fail or crash. See *Offsets* below.
 
@@ -33,10 +34,13 @@ over the running game and execute Luau natively inside Roblox's Luau VM.
 
 ## Install (end user)
 
-Requirements: Android x86_64 emulator (tested on LDPlayer 14, Android 14,
-unrooted) and Roblox `2.750.0.2046` installed/signed in once.
+Requirements: unrooted Android phone (`arm64-v8a`) or x86_64 emulator
+(tested on LDPlayer 14, Android 14, unrooted).
 
 ```bat
+:: real arm64 phone
+adb install -r Roblox-Qyvex-2.750.0.2046-arm64.apk
+:: x86_64 emulator
 adb install -r Roblox-Qyvex-2.750.0.2046.apk
 adb shell am start -n com.roblox.client/.startup.LauncherAliasMain
 ```
@@ -109,6 +113,22 @@ python .\release\android\build_patched_roblox.py `
   --work "$env:TEMP\opencode\qyvex_build_work"
 ```
 
+For an arm64-v8a phone, pass the arm64 split, arm64 native build, arm64
+`libc++_shared.so` and `--abi arm64-v8a`:
+
+```powershell
+python .\release\android\build_patched_roblox.py `
+  --base "$env:TEMP\opencode\roblox_android_2.750.2046.apk" `
+  --split "$env:TEMP\opencode\roblox_android_2.750.2046.arm64.apk" `
+  --native "C:\Android\build\qyvex-arm64-log\libQyvexAndroid.so" `
+  --libcpp "C:\Android\sdk\ndk\27.2.12479018\toolchains\llvm\prebuilt\windows-x86_64\sysroot\usr\lib\aarch64-linux-android\libc++_shared.so" `
+  --abi arm64-v8a `
+  --keystore ".\release\android\qyvex-release.keystore" `
+  --build-tools "C:\Android\sdk\build-tools\34.0.0" `
+  --output "$env:TEMP\opencode\qyvex_unrooted\Roblox-Qyvex-2.750.0.2046-arm64.apk" `
+  --work "$env:TEMP\opencode\qyvex_build_work_arm64"
+```
+
 `build_patched_roblox.py`:
 
 1. merges the x86_64 split libraries into the base APK;
@@ -173,10 +193,12 @@ the sidebar and top bar.
 
 ## Offsets
 
-Offsets target **Roblox 2.750.0.2046** (Sober 1.8.0 dump,
-https://offsets-orpin.vercel.app/, 1060 offsets); headers live under
-`QyvexAndroid/QyvexAndroid.NativeActivity/roblox/dump/`. Never paste arm64
-RVAs into this x86_64 build.
+Offsets target **Roblox 2.750.0.2046**. x86_64 values come from the Sober 1.8.0
+dump (https://offsets-orpin.vercel.app/, 1060 offsets) under
+`QyvexAndroid/QyvexAndroid.NativeActivity/roblox/dump/`. ARM64 RVAs are
+selected with `#if defined(__aarch64__)` in `roblox/api/hooks.cpp`,
+`roblox/update.hpp`/`update.cpp` and `roblox/android_dump.hpp`; never mix the
+two architectures' RVAs.
 
 To update for a new Roblox version:
 
@@ -193,7 +215,7 @@ To update for a new Roblox version:
 
 ## Known limitations
 
-- Locked to Roblox `2.750.0.2046` x86_64.
+- Locked to Roblox `2.750.0.2046` (arm64-v8a + x86_64).
 - UNC environment check currently scores **76/82 (93%)** on the scriptblox UNC
   test; open items include `debug.getupvalue/getupvalues/setupvalue`,
   `cache.invalidate`, `getscriptclosure` (the `Constants` module is absent on

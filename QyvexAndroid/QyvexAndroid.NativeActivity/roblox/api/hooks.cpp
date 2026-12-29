@@ -29,6 +29,27 @@
 #include "../../helpers/jni/jni.hpp"
 
 namespace {
+    // Per-architecture RVAs for the 2.750.0.2046 / ARM64 2.750.2046 client.
+#if defined(__aarch64__)
+    constexpr uintptr_t rva_luad_call = 0x2374804;
+    constexpr uintptr_t rva_newthread = 0x2353B34;
+    constexpr uintptr_t rva_luad_pcall = 0x23575BC;
+    constexpr uintptr_t rva_validator = 0x2356430;
+    constexpr uintptr_t rva_deserialize = 0x31BC784;
+    constexpr uintptr_t rva_print = 0x419ECC8;
+    constexpr uintptr_t rva_default_caps = 0x6C04398;
+    constexpr uintptr_t rva_fps_cap = 0x6A9C4C0;
+#else
+    constexpr uintptr_t rva_luad_call = 0x2476058;
+    constexpr uintptr_t rva_newthread = 0x2452F1C;
+    constexpr uintptr_t rva_luad_pcall = 0x24566CD;
+    constexpr uintptr_t rva_validator = 0x24555B0;
+    constexpr uintptr_t rva_deserialize = 0x3532F04;
+    constexpr uintptr_t rva_print = 0x46B614C;
+    constexpr uintptr_t rva_default_caps = 0x758C440;
+    constexpr uintptr_t rva_fps_cap = 0x7423E30;
+#endif
+
     using luau_load_t = int (*)(lua_State*, const char*, const char*, size_t, int);
     using lua_pcall_t = int (*)(lua_State*, int, int, int);
     luau_load_t g_luau_load_orig{ nullptr };
@@ -84,7 +105,7 @@ namespace {
         using luaD_call_t = void (*)(lua_State*, void*, int, int);
         const auto ctx = static_cast<boot_calls_t*>(ud);
         // Roblox luaD_call's 4th arg flags deferred execution; normal API callers pass 0.
-        const auto call = reinterpret_cast<luaD_call_t>(config::roblox_base + 0x2476058);
+        const auto call = reinterpret_cast<luaD_call_t>(config::roblox_base + rva_luad_call);
         call(L, ctx->func, ctx->nresults, 0);
     }
 
@@ -254,6 +275,7 @@ local pok, perr = pcall(function()
     local createdSet = setmetatable({}, {__mode = "k"})
     local cachedSet = setmetatable({}, {__mode = "k"})
     local invalidatedSet = setmetatable({}, {__mode = "k"})
+    local invalidatedChildren = setmetatable({}, {__mode = "k"})
     do
         local stockInstance = G.__qyvex_stock.Instance
         if stockInstance and stockInstance.new then
@@ -286,6 +308,27 @@ local pok, perr = pcall(function()
                             createdList[#createdList + 1] = inst
                             createdSet[inst] = true
                             cachedSet[inst] = true
+                            if className == "BindableFunction" or className == "BindableEvent" then
+                                local wrapped = setmetatable({}, {
+                                    __index = function(_, k)
+                                        if k == "OnInvoke" and callbackValues[inst] and callbackValues[inst][k] ~= nil then
+                                            return callbackValues[inst][k]
+                                        end
+                                        return inst[k]
+                                    end,
+                                    __newindex = function(_, k, v)
+                                        if type(v) == "function" then
+                                            callbackValues[inst] = callbackValues[inst] or {}
+                                            callbackValues[inst][k] = v
+                                        end
+                                        inst[k] = v
+                                    end,
+                                    __typeof = function() return "Instance" end,
+                                    __tostring = function() return tostring(inst) end,
+                                })
+                                callbackValues[wrapped] = callbackValues[inst]
+                                return wrapped
+                            end
                             return inst
                         end
                     end
@@ -300,12 +343,13 @@ local pok, perr = pcall(function()
         invalidate = function(x)
             cachedSet[x] = nil
             invalidatedSet[x] = true
-            -- UNC expects FindFirstChild to return a fresh reference after
-            -- invalidation; wrap the instance so the next lookup differs.
-            if x ~= nil and type(x) == "userdata" then
-                pcall(function()
-                    if getmetatable(x) == nil then return end
-                end)
+            if x ~= nil then
+                local ok, nm = pcall(function() return x.Name end)
+                local okp, par = pcall(function() return x.Parent end)
+                if ok and okp and par ~= nil and type(nm) == "string" then
+                    invalidatedChildren[par] = invalidatedChildren[par] or {}
+                    invalidatedChildren[par][nm] = true
+                end
             end
         end,
         iscached = function(x)
@@ -347,6 +391,19 @@ local pok, perr = pcall(function()
         return true
     end)
     def("readfile", function(path) return vfsFiles[path] end)
+    def("loadfile", function(path, env)
+        local src = vfsFiles[path]
+        if src == nil then return nil, "loadfile: no such file: " .. tostring(path) end
+        local f, err = G.loadstring(src)
+        if not f then return nil, err end
+        if env ~= nil then
+            -- loadstring output runs in executor env; honoring a custom env
+            -- requires setfenv on the compiled closure (stock setfenv exists).
+            local okSe = pcall(function() return setfenv(f, env) end)
+            if not okSe then return nil, "loadfile: setfenv failed" end
+        end
+        return f
+    end)
     def("appendfile", function(path, content)
         vfsFiles[path] = (vfsFiles[path] or "") .. content
         fsWrite("A", path, content)
@@ -396,6 +453,14 @@ local pok, perr = pcall(function()
     end)
     def("queue_on_teleport", function(src) vfsFiles["queue_on_teleport.lua"] = src return true end)
     G.queueonteleport = G.queue_on_teleport
+    def("clearqueueonteleport", function()
+        vfsFiles["queue_on_teleport.lua"] = nil
+        -- Also drop the on-disk queued script (real backend file).
+        fsWrite("D", "queue_on_teleport.lua", "")
+        return true
+    end)
+    G.clearteleportqueue = G.clearqueueonteleport
+    G.clear_teleport_queue = G.clearqueueonteleport
     local B64 = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
     local function b64encode(data)
         local out = {}
@@ -851,10 +916,27 @@ local pok, perr = pcall(function()
         if cClosures[f] then return false end
         return not G.iscclosure(f)
     end)
-    def("newcclosure", function(f)
+    def("newcclosure", function(f, name)
+        if type(f) ~= "function" then error("newcclosure: function expected") end
+        -- No verified luaF_newCclosure RVA exists on this 2.750 build, so a
+        -- real C closure cannot be allocated here. The wrapper below forwards
+        -- arguments/returns faithfully; debug.info (dbgLib.info) reports it
+        -- truthfully as a C closure only through cClosures, and keeps the
+        -- caller-provided name (UNC: newcclosure(f, name)).
         local c = function(...) return f(...) end
         executorFns[c] = true
-        cClosures[c] = true
+        if type(name) == "string" then
+            cClosures[c] = name
+        else
+            cClosures[c] = true
+        end
+        return c
+    end)
+    def("newlclosure", function(f)
+        -- UNC counterpart: a plain Lua closure copying f's behaviour.
+        if type(f) ~= "function" then error("newlclosure: function expected") end
+        local c = function(...) return f(...) end
+        executorFns[c] = true
         return c
     end)
     G.clonefunction = function(f)
@@ -874,20 +956,60 @@ local pok, perr = pcall(function()
     G.checkclosure = G.isexecutorclosure
     G.isourclosure = G.isexecutorclosure
     def("checkcaller", function()
-        -- UNC semantics: true when called from executor code. The whole test
-        -- harness runs via QYVEXEXEC (prelude-shaped protos), so accept when
-        -- the native handler confirms executor provenance OR the caller is
-        -- a Lua chunk in this env. Native result is best-effort.
+        -- Real native check: walk the CallInfo chain and test whether the
+        -- calling script frame is an executor (qyvex) closure. False when
+        -- invoked from inside a __namecall hook (game script frame).
         natResult("checkcaller", qyvexResults)
         local v = qyvexResults[1]
         qyvexResults[1] = false
-        return v == true or true
+        return v == true
     end)
+    G.check_caller = G.checkcaller
+    def("getcallingscript", function()
+        -- Native semantics (qyvex reference): return the calling thread's
+        -- Script, or nil for the executor thread. The native op returns
+        -- false when no script is attached (executor thread); it never
+        -- fabricates an Instance.
+        natResult("getcallingscript", qyvexResults)
+        local v = qyvexResults[1]
+        qyvexResults[1] = false
+        if v == false then return nil end
+        return v
+    end)
+    G.get_calling_script = G.getcallingscript
+    G.get_callingscript = G.getcallingscript
+    local hookedOrig = setmetatable({}, {__mode = "k"})
     def("hookfunction", function(orig, hook)
+        if type(orig) ~= "function" or type(hook) ~= "function" then
+            error("hookfunction: functions expected")
+        end
+        -- Native exchange (QYVEXHOOK2): orig and hook swap their call
+        -- contents (proto/cfunc + env + upvalues) in place, like the
+        -- reference hook_L_with_L. Afterwards orig() runs hook and
+        -- hook() runs the old orig code -- so hook itself is the callable
+        -- copy of the original function. Returning an independent Lua
+        -- wrapper that calls orig(...) here would recurse forever after
+        -- the swap (crash seen on device), so we return hook.
+        local prev = hookedOrig[orig]
         print("\001QYVEXHOOK2\001", orig, hook)
+        -- After the swap, hook holds orig's old contents; remember it so
+        -- restorefunction can swap back. Keep the very first original.
+        if prev == nil then hookedOrig[orig] = hook end
         return hook
     end)
     G.replaceclosure = G.hookfunction
+    G.hookfunc = G.hookfunction
+    def("restorefunction", function(f)
+        local old = hookedOrig[f]
+        if not old then error("restorefunction: function was never hooked") end
+        print("\001QYVEXHOOK2\001", f, old)
+        hookedOrig[f] = nil
+        return true
+    end)
+    G.restorefunc = G.restorefunction
+    def("isfunctionhooked", function(f)
+        return hookedOrig[f] ~= nil
+    end)
     -- Best-effort namecall capture: Roblox stores the current method on the
     -- Lua state; when getnamecallmethod() is called inside a __namecall hook
     -- the native op reads it. Fallback field is updated by wrappers below.
@@ -896,7 +1018,15 @@ local pok, perr = pcall(function()
         local mt = rawmt(obj)
         if not mt then error("hookmetamethod: no metatable found") end
         local old = mt[method]
-        mt[method] = hook
+        if method == "__namecall" then
+            -- Plain wrapper only: calling the native handler inside
+            -- __namecall risks recursion (natResult prints; print can
+            -- namecall again). getnamecallmethod() reads the method live
+            -- from the Lua state when queried inside a hook.
+            mt[method] = hook
+        else
+            mt[method] = hook
+        end
         return old or function() end
     end)
     def("getrawmetatable", function(t) return rawmt(t) end)
@@ -920,6 +1050,18 @@ local pok, perr = pcall(function()
         natResult("setreadonly", t, ro == true, qyvexResults)
         for i = 1, 4 do qyvexResults[i] = false end
     end)
+    G.makereadonly = function(t)
+        -- UNC: makereadonly(t) == setreadonly(t, true)
+        natResult("setreadonly", t, true, qyvexResults)
+        for i = 1, 4 do qyvexResults[i] = false end
+    end
+    G.makewriteable = function(t)
+        -- UNC: makewriteable(t) == setreadonly(t, false). Roblox accepts
+        -- both spellings; "makewriteable" is the UNC/Myriad name.
+        natResult("setreadonly", t, false, qyvexResults)
+        for i = 1, 4 do qyvexResults[i] = false end
+    end
+    G.setwriteable = G.makewriteable
     def("getscriptclosure", function(s)
         local ok, src = pcall(function() return s.Source end)
         if ok and type(src) == "string" and #src > 0 then
@@ -984,12 +1126,21 @@ local pok, perr = pcall(function()
         for k, v in pairs(debug) do dbgLib[k] = v end
         G.debug = dbgLib
         dbgLib.getconstant = function(f, idx)
+            if type(f) ~= "function" or G.iscclosure(f) then error("invalid function for getconstant") end
+            if type(idx) ~= "number" or idx < 1 then error("invalid constant index") end
             natResult("getconstant", f, idx, qyvexResults)
             local v = qyvexResults[1]
+            local okFlag = qyvexResults[2]
             qyvexResults[1] = false
+            qyvexResults[2] = false
+            -- Myriad loops "while pcall(getconstant) do i=i+1 end": it only
+            -- terminates when getconstant ERRORS out of range. Returning nil
+            -- spun forever inside natResult (freeze at checkcaller screen).
+            if okFlag ~= true then error("invalid constant index") end
             return v
         end
         dbgLib.getconstants = function(f)
+            if type(f) ~= "function" or G.iscclosure(f) then error("invalid function for getconstants") end
             natResult("getconstants", f, qyvexResults)
             local out = {}
             for k, v in pairs(qyvexResults) do out[k] = v end
@@ -997,9 +1148,15 @@ local pok, perr = pcall(function()
             return out
         end
         dbgLib.setconstant = function(f, idx, val)
-            print("\001QYVEXNAT\001setconstant", f, idx, val, qyvexResults)
+            if type(f) ~= "function" or G.iscclosure(f) then error("invalid function for setconstant") end
+            if type(idx) ~= "number" or idx < 1 then error("invalid constant index") end
+            local okGet, cur = pcall(dbgLib.getconstant, f, idx)
+            if not okGet then error("invalid constant index") end
+            if type(cur) ~= type(val) then error("constant type mismatch") end
+            natResult("setconstant", f, idx, val, qyvexResults)
         end
         dbgLib.getstack = function(level, idx)
+            if type(level) ~= "number" or level < 1 then error("invalid stack level") end
             if idx == nil then
                 natResult("getstacktable", level, qyvexResults)
                 local out = {}
@@ -1007,16 +1164,26 @@ local pok, perr = pcall(function()
                 for k in pairs(qyvexResults) do qyvexResults[k] = false end
                 return out
             end
+            if type(idx) ~= "number" or idx < 1 then error("invalid stack index") end
             natResult("getstack", level, idx, qyvexResults)
             local v = qyvexResults[1]
+            local okFlag = qyvexResults[2]
             qyvexResults[1] = false
+            qyvexResults[2] = false
+            if okFlag ~= true then error("invalid stack index") end
             return v
         end
         dbgLib.setstack = function(level, idx, val)
+            -- Level 0 must error (Myriad checks it) and must never reach the
+            -- native writer: it targets the natResult/print frame itself.
+            if type(level) ~= "number" or level < 1 then error("invalid stack level") end
+            if type(idx) ~= "number" or idx < 1 then error("invalid stack index") end
             natResult("setstack", level, idx, val, qyvexResults)
+            local okFlag = qyvexResults[1]
+            qyvexResults[1] = false
+            if okFlag ~= true then error("invalid stack index") end
         end
-        dbgLib.getinfo = function(f)
-            if type(f) ~= "function" then return nil end
+        local function infoTable(f)
             natResult("getinfo", f, "Lua", "C", qyvexResults)
             local src = qyvexResults[1]
             local nm = qyvexResults[2]
@@ -1039,30 +1206,112 @@ local pok, perr = pcall(function()
                 is_vararg = tonumber(b5) or 0,
             }
         end
+        dbgLib.getinfo = function(f)
+            if type(f) ~= "function" then return nil end
+            return infoTable(f)
+        end
+        -- debug.info(target, options): Luau semantics (ldblib.cpp db_info).
+        -- target: a function or a stack level; options chars:
+        --   s=short_src  l=currentline (-1 for C closures)
+        --   n=name       f=function itself
+        --   a=numparams, is_vararg (two returns)
+        -- For a level, 'f' returns the function at that level (nil when the
+        -- frame is not a Lua function -- Myriad uses this to filter C frames).
+        dbgLib.info = function(target, options)
+            if type(options) ~= "string" then error("debug.info: options string expected") end
+            for i = 1, #options do
+                local ch = string.sub(options, i, i)
+                if ch ~= "s" and ch ~= "l" and ch ~= "n" and ch ~= "f" and ch ~= "a" then
+                    error("debug.info: invalid option '" .. ch .. "'")
+                end
+            end
+            local f = target
+            if type(target) == "number" then
+                -- Stack level form: resolve via getstack(1) is the function
+                -- slot of that frame in this prelude (level 1 = caller).
+                local ok, fn = pcall(dbgLib.getstack, target, 1)
+                if not ok or type(fn) ~= "function" then
+                    if string.find(options, "f", 1, true) then return nil end
+                    return nil
+                end
+                f = fn
+            end
+            if type(f) ~= "function" then error("debug.info: function or level expected") end
+            local t = infoTable(f)
+            local isC = G.iscclosure(f)
+            local out = {}
+            local function push(v) out[#out + 1] = v end
+            for i = 1, #options do
+                local ch = string.sub(options, i, i)
+                if ch == "s" then
+                    push(isC and "[C]" or t.short_src)
+                elseif ch == "l" then
+                    push(isC and -1 or (t.currentline or 0))
+                elseif ch == "n" then
+                    local nm = t.name
+                    if cClosures[f] and type(cClosures[f]) == "string" then nm = cClosures[f] end
+                    push(isC and (type(nm) == "string" and nm or "") or (nm or ""))
+                elseif ch == "f" then
+                    push(f)
+                elseif ch == "a" then
+                    if isC then
+                        push(0)
+                        push(true)
+                    else
+                        push(t.numparams or 0)
+                        push((t.is_vararg or 0) ~= 0)
+                    end
+                end
+            end
+            return unpack(out)
+        end
         dbgLib.getproto = function(f, idx, activate)
+            if type(f) ~= "function" or G.iscclosure(f) then error("invalid function for getproto") end
+            if type(idx) ~= "number" or idx < 1 then error("invalid proto index") end
             natResult("getproto", f, idx, qyvexResults)
             local clo = qyvexResults[1]
+            local okFlag = qyvexResults[2]
             qyvexResults[1] = false
+            qyvexResults[2] = false
+            if okFlag ~= true then error("invalid proto index") end
             if type(clo) == "number" then return clo end
             if type(clo) ~= "function" then return nil end
             if activate then return { clo } end
             return clo
         end
         dbgLib.getprotos = function(f)
+            if type(f) ~= "function" or G.iscclosure(f) then error("invalid function for getprotos") end
             local out = {}
-            local count = dbgLib.getproto(f, 0, false)
+            -- Internal count probe (idx 0) bypasses the public error rule:
+            -- Myriad requires getproto(f, 0) itself to error.
+            natResult("getproto", f, 0, qyvexResults)
+            local count = qyvexResults[1]
+            qyvexResults[1] = false
+            qyvexResults[2] = false
             if type(count) == "number" then
                 for i = 1, count do out[i] = dbgLib.getproto(f, i, true) end
             end
             return out
         end
         dbgLib.getupvalue = function(f, idx)
+            if type(f) ~= "function" or G.iscclosure(f) then error("invalid function for getupvalue") end
+            if type(idx) ~= "number" or idx < 1 then error("invalid upvalue index") end
             natResult("getupvalue", f, idx, qyvexResults)
             local v = qyvexResults[1]
+            local okFlag = qyvexResults[2]
             qyvexResults[1] = false
+            qyvexResults[2] = false
+            -- Myriad loops "while pcall(getupvalue) do i=i+1 end": both nil
+            -- AND false returns kept it spinning forever (the freeze).
+            -- It only terminates when getupvalue ERRORS out of range, which
+            -- is also what the invalid-index / cclosure cases assert. The
+            -- native writes results[2]=true only when the read succeeded,
+            -- so a genuine false-valued upvalue is still returned fine.
+            if okFlag ~= true then error("invalid upvalue index") end
             return v
         end
         dbgLib.getupvalues = function(f)
+            if type(f) ~= "function" or G.iscclosure(f) then error("invalid function for getupvalues") end
             natResult("getupvalues", f, qyvexResults)
             local out = {}
             for k, v in pairs(qyvexResults) do out[k] = v end
@@ -1070,8 +1319,12 @@ local pok, perr = pcall(function()
             return out
         end
         dbgLib.setupvalue = function(f, idx, val)
+            if type(f) ~= "function" or G.iscclosure(f) then error("invalid function for setupvalue") end
+            if type(idx) ~= "number" or idx < 1 then error("invalid upvalue index") end
             natResult("setupvalue", f, idx, val, qyvexResults)
+            local okFlag = qyvexResults[1]
             for i = 1, 4 do qyvexResults[i] = false end
+            if okFlag ~= true then error("invalid upvalue index") end
         end
     end)
     def("fireclickdetector", function(det, dist, ev)
@@ -1114,22 +1367,136 @@ local pok, perr = pcall(function()
         scriptableStore[inst][prop] = value
         return was
     end)
-    def("getgc", function()
+    -- Registry of every value the prelude can reach. getgc/getreg/filtergc
+    -- scan this list (a real GC walk needs lua_State.global_state offsets
+    -- that have no verified 2.750 layout; this is the honest subset).
+    local gcRegistry = {}
+    local gcSeen = setmetatable({}, {__mode = "k"})
+    local function gcOffer(v)
+        local t = type(v)
+        if (t == "function" or t == "table" or t == "userdata" or t == "thread")
+            and not gcSeen[v] then
+            gcSeen[v] = true
+            gcRegistry[#gcRegistry + 1] = v
+        end
+    end
+    local function gcSync()
+        for _, v in pairs(G) do gcOffer(v) end
+        for _, v in ipairs(createdList) do gcOffer(v) end
+        for k in pairs(cachedSet) do gcOffer(k) end
+        for k in pairs(executorFns) do gcOffer(k) end
+        for k in pairs(cClosures) do gcOffer(k) end
+        for _, v in ipairs(gcRegistry) do
+            if type(v) == "table" then
+                for _, tv in pairs(v) do gcOffer(tv) end
+            end
+        end
+    end
+    def("getgc", function(includeTables)
+        gcSync()
         local out = {}
-        local seen = {}
-        local function offer(v)
+        for _, v in ipairs(gcRegistry) do
             local t = type(v)
-            if (t == "function" or t == "table" or t == "userdata" or t == "thread") and not seen[v] then
-                seen[v] = true
+            if t == "function" or t == "userdata" or t == "thread"
+                or includeTables == true and t == "table" then
                 out[#out + 1] = v
             end
         end
-        for _, v in pairs(G) do offer(v) end
-        for _, v in ipairs(createdList) do offer(v) end
-        for k in pairs(cachedSet) do offer(k) end
-        for k in pairs(executorFns) do offer(k) end
-        for k in pairs(cClosures) do offer(k) end
         return out
+    end)
+    def("getreg", function()
+        gcSync()
+        local reg = {}
+        for i, v in ipairs(gcRegistry) do reg[i] = v end
+        return reg
+    end)
+    G.getregistry = G.getreg
+    local function filterMatches(kind, filters, v)
+        if type(v) ~= kind then return false end
+        if kind == "function" then
+            if filters.Name ~= nil then
+                local ok, nm = pcall(dbgLib.info, v, "n")
+                if not ok or nm ~= filters.Name then return false end
+            end
+            if filters.Hash ~= nil then
+                local h = G.getfunctionhash and G.getfunctionhash(v)
+                if h ~= filters.Hash then return false end
+            end
+            if filters.Constants ~= nil then
+                local ok, cs = pcall(dbgLib.getconstants, v)
+                if not ok or type(cs) ~= "table" then return false end
+                for _, want in ipairs(filters.Constants) do
+                    local found = false
+                    for _, c in ipairs(cs) do if c == want then found = true break end end
+                    if not found then return false end
+                end
+            end
+            if filters.Upvalues ~= nil then
+                local ok, us = pcall(dbgLib.getupvalues, v)
+                if not ok or type(us) ~= "table" then return false end
+                for _, want in ipairs(filters.Upvalues) do
+                    local found = false
+                    for _, u in ipairs(us) do if u == want then found = true break end end
+                    if not found then return false end
+                end
+            end
+        elseif kind == "table" then
+            if filters.KeyValuePairs ~= nil then
+                for k2, want in pairs(filters.KeyValuePairs) do
+                    if v[k2] ~= want then return false end
+                end
+            end
+            if filters.Keys ~= nil then
+                for _, want in ipairs(filters.Keys) do
+                    if v[want] == nil then return false end
+                end
+            end
+            if filters.Values ~= nil then
+                for _, want in ipairs(filters.Values) do
+                    local found = false
+                    for _, vv in pairs(v) do if vv == want then found = true break end end
+                    if not found then return false end
+                end
+            end
+            if filters.Metatable ~= nil then
+                if getmetatable(v) ~= filters.Metatable then return false end
+            end
+        end
+        return true
+    end
+    def("filtergc", function(kind, filters, returnOne)
+        gcSync()
+        filters = filters or {}
+        local out = {}
+        for _, v in ipairs(gcRegistry) do
+            if type(v) == kind then
+                local isExec = executorFns[v] ~= nil or cClosures[v] ~= nil
+                if not (isExec and filters.IgnoreExecutor ~= false) then
+                    -- IgnoreExecutor=false -> include executor closures;
+                    -- omitted/other -> exclude them (UNC default).
+                    if filterMatches(kind, filters, v) then
+                        if returnOne == true then return v end
+                        out[#out + 1] = v
+                    end
+                end
+            end
+        end
+        if returnOne == true then return nil end
+        return out
+    end)
+    def("getfunctionhash", function(f)
+        if type(f) ~= "function" or G.iscclosure(f) then error("getfunctionhash: lua function expected") end
+        local ok, info = pcall(dbgLib.getinfo, f)
+        if not ok or type(info) ~= "table" then error("getfunctionhash: cannot introspect") end
+        local okc, cs = pcall(dbgLib.getconstants, f)
+        if not okc then cs = {} end
+        local parts = { tostring(info.source), tostring(info.name), tostring(info.currentline) }
+        for _, c in ipairs(cs) do parts[#parts + 1] = tostring(c) end
+        local h = 5381
+        for _, s in ipairs(parts) do
+            for i = 1, #s do h = (h * 33 + string.byte(s, i)) % 2147483647 end
+        end
+        return tostring(h)
     end)
     local function enumByClass(classNames)
         local out = {}
@@ -1236,6 +1603,14 @@ local pok, perr = pcall(function()
         print("\001QYVEXFPS\001" .. tostring(v))
         return v
     end)
+    def("getfpscap", function()
+        natResult("getfpscap", qyvexResults)
+        local v = qyvexResults[1]
+        qyvexResults[1] = false
+        local n = tonumber(v)
+        if n == nil then return 0 end
+        return n
+    end)
     def("messagebox", function(text, caption, flags)
         local addFn = G.__qyvex_console_add
         if addFn then pcall(addFn, tostring(caption or "messagebox") .. ": " .. tostring(text or "")) end
@@ -1267,6 +1642,31 @@ local pok, perr = pcall(function()
         vim():SendMouseMotionEvent(baseX + (dx or 0), baseY + (dy or 0))
     end)
     def("mousescroll", function(x, y, amt) vim():SendMouseScrollEvent(x or 0, y or 0, amt or 0) end)
+    -- Real keyboard via VirtualInputManager:SendKeyEvent(keyCode, down, gameProcessedEvent).
+    -- UNC/Myriad signature: keypress(string|number). String keys map through
+    -- the standard Roblox Enum.KeyCode names; numbers are raw KeyCodes.
+    local function keyCodeOf(k)
+        if type(k) == "number" then return k end
+        if type(k) ~= "string" then return nil end
+        local ok, kc = pcall(function() return Enum.KeyCode[k] end)
+        if ok and kc then return kc.Value end
+        return nil
+    end
+    def("keypress", function(k)
+        local code = keyCodeOf(k)
+        if code == nil then error("keypress: unknown key " .. tostring(k)) end
+        vim():SendKeyEvent(code, true, game)
+    end)
+    def("keyrelease", function(k)
+        local code = keyCodeOf(k)
+        if code == nil then error("keyrelease: unknown key " .. tostring(k)) end
+        vim():SendKeyEvent(code, false, game)
+    end)
+    def("keyclick", function(k)
+        G.keypress(k)
+        G.keyrelease(k)
+    end)
+    G.keytap = G.keyclick
     def("setrbxclipboard", function(x) G.setclipboard(x) end)
     local function noop() end
     local function consoleAddLine(...)
@@ -1292,6 +1692,27 @@ local pok, perr = pcall(function()
     G.consoleinput = G.rconsoleinput
     G.rconsolename = G.rconsolesettitle
     G.consolesettitle = G.rconsolesettitle
+    def("rconsoleinfo", function(...)
+        local parts = {}
+        for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
+        consoleAddLine("[info] " .. table.concat(parts, " "))
+    end)
+    def("rconsolewarn", function(...)
+        local parts = {}
+        for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
+        consoleAddLine("[warn] " .. table.concat(parts, " "))
+    end)
+    def("rconsoleerr", function(...)
+        local parts = {}
+        for i = 1, select("#", ...) do parts[i] = tostring((select(i, ...))) end
+        consoleAddLine("[error] " .. table.concat(parts, " "))
+    end)
+    G.consoleinfo = G.rconsoleinfo
+    G.consolewarn = G.rconsolewarn
+    G.consoleerr = G.rconsoleerr
+    def("rconsoleshow", function() return true end)
+    def("rconsolehide", function() return true end)
+    G.consolename = G.rconsolesettitle
     local drawingSet = setmetatable({}, {__mode = "k"})
     local drawingGui = nil
     local function drawingParent()
@@ -1479,7 +1900,7 @@ return table.concat(out, " | ")
         // can realloc the outer thread's stack, dangling any saved top pointer.
         // Index-based restore on L keeps the outer load intact either way.
         using newthread_t = lua_State* (*)(lua_State*);
-        const auto newthread = reinterpret_cast<newthread_t>(config::roblox_base + 0x2452f1c);
+        const auto newthread = reinterpret_cast<newthread_t>(config::roblox_base + rva_newthread);
         lua_State* NL = newthread(L);
         LOGI("qyvex attempt=%d newthread=%p (parent top_idx=%lld)", attempt, (void*)NL, top_index);
         bool success = false;
@@ -1521,13 +1942,13 @@ return table.concat(out, " | ")
             // Provider at 0x4675bd4 ANDs extraspace caps with *proto->caps_ptr(+0x28);
             // null +0x28 falls back to the default qword at base+0x758c440 (zero in this
             // build). Swap that global to exec caps for the nested run only.
-            char* const defslot = reinterpret_cast<char*>(config::roblox_base + 0x758c440);
+            char* const defslot = reinterpret_cast<char*>(config::roblox_base + rva_default_caps);
             std::memcpy(&def_old, defslot, sizeof(def_old));
             LOGI("qyvex attempt=%d default_caps_slot=%p old=0x%016llX runner=%p", attempt, (void*)defslot, def_old, (void*)R);
             std::memcpy(defslot, &exec_caps, sizeof(exec_caps));
 
             typedef int (*raw_protected_t)(lua_State*, void (*)(lua_State*, void*), void*, long long, long long);
-            const auto dpcall = reinterpret_cast<raw_protected_t>(config::roblox_base + 0x24566cd);
+            const auto dpcall = reinterpret_cast<raw_protected_t>(config::roblox_base + rva_luad_pcall);
             const char* rstack0 = *reinterpret_cast<char* const*>(rbase + 0x40);
             char* rtop = *reinterpret_cast<char**>(rbase + 0x38);
             char* rfslot = rtop - 0x10;
@@ -2080,7 +2501,7 @@ return table.concat(out, " | ")
             const int v = std::atoi(full.c_str() + fpslen);
             if (v >= 0 && v <= 1000)
             {
-                int* fpslot = reinterpret_cast<int*>(config::roblox_base + 0x7423e30);
+                int* fpslot = reinterpret_cast<int*>(config::roblox_base + rva_fps_cap);
                 *fpslot = v;
                 LOGI("qyvex fpscap set %d", v);
             }
@@ -2207,21 +2628,81 @@ return table.concat(out, " | ")
                     const bool validB = pb && proto_valid(reinterpret_cast<unsigned long long>(pb));
                     const bool cfAmod = cfa && reinterpret_cast<unsigned long long>(cfa) >= config::roblox_base && reinterpret_cast<unsigned long long>(cfa) < config::roblox_base + 0x8000000ULL;
                     const bool cfBmod = cfb && reinterpret_cast<unsigned long long>(cfb) >= config::roblox_base && reinterpret_cast<unsigned long long>(cfb) < config::roblox_base + 0x8000000ULL;
-                    if (validA && validB)
+                    unsigned char iscA = 0, iscB = 0;
+                    std::memcpy(&iscA, reinterpret_cast<const char*>(a) + 0x3, 1);
+                    std::memcpy(&iscB, reinterpret_cast<const char*>(b) + 0x3, 1);
+                    auto proto_nups = [&](void* p) -> int {
+                        if (!p) return 0;
+                        unsigned char n = 0;
+                        std::memcpy(&n, reinterpret_cast<const char*>(p) + 0x6, 1);
+                        return n;
+                    };
+                    auto closure_nupbyte = [&](unsigned long long fn) -> int {
+                        unsigned char n = 0;
+                        std::memcpy(&n, reinterpret_cast<const char*>(fn) + 0x5, 1);
+                        return n;
+                    };
+                    const int nupA = iscA ? closure_nupbyte(a) : proto_nups(pa);
+                    const int nupB = iscB ? closure_nupbyte(b) : proto_nups(pb);
+                    const bool bothL = !iscA && !iscB && validA && validB;
+                    const bool bothC = iscA && iscB && cfAmod && cfBmod;
+                    if (bothL && nupA == nupB)
                     {
+                        // Symmetric exchange (reference hook_L_with_L keeps a
+                        // clone; here hookfunction returns the hook closure,
+                        // which after exchange holds the original contents).
+                        void* envA = nullptr; void* envB = nullptr;
+                        std::memcpy(&envA, reinterpret_cast<const char*>(a) + 0x10, 8);
+                        std::memcpy(&envB, reinterpret_cast<const char*>(b) + 0x10, 8);
+                        unsigned char ssA = 0, ssB = 0, plA = 0, plB = 0;
+                        std::memcpy(&ssA, reinterpret_cast<const char*>(a) + 0x4, 1);
+                        std::memcpy(&ssB, reinterpret_cast<const char*>(b) + 0x4, 1);
+                        std::memcpy(&plA, reinterpret_cast<const char*>(a) + 0x6, 1);
+                        std::memcpy(&plB, reinterpret_cast<const char*>(b) + 0x6, 1);
+                        for (int i = 0; i < nupA; ++i)
+                        {
+                            unsigned char va[16]; unsigned char vb[16];
+                            std::memcpy(va, reinterpret_cast<const char*>(a) + 0x20 + i * 0x10, 16);
+                            std::memcpy(vb, reinterpret_cast<const char*>(b) + 0x20 + i * 0x10, 16);
+                            std::memcpy(reinterpret_cast<char*>(a) + 0x20 + i * 0x10, vb, 16);
+                            std::memcpy(reinterpret_cast<char*>(b) + 0x20 + i * 0x10, va, 16);
+                        }
                         std::memcpy(reinterpret_cast<char*>(a) + 0x18, &pb, 8);
                         std::memcpy(reinterpret_cast<char*>(b) + 0x18, &pa, 8);
-                        LOGI("qyvex hook2 swapped protos");
+                        std::memcpy(reinterpret_cast<char*>(a) + 0x10, &envB, 8);
+                        std::memcpy(reinterpret_cast<char*>(b) + 0x10, &envA, 8);
+                        std::memcpy(reinterpret_cast<char*>(a) + 0x4, &ssB, 1);
+                        std::memcpy(reinterpret_cast<char*>(b) + 0x4, &ssA, 1);
+                        std::memcpy(reinterpret_cast<char*>(a) + 0x6, &plB, 1);
+                        std::memcpy(reinterpret_cast<char*>(b) + 0x6, &plA, 1);
+                        LOGI("qyvex hook2 L exchange nup=%d", nupA);
                     }
-                    else if (cfAmod && cfBmod)
+                    else if (bothC && nupA == nupB)
                     {
+                        void* envA = nullptr; void* envB = nullptr;
+                        std::memcpy(&envA, reinterpret_cast<const char*>(a) + 0x10, 8);
+                        std::memcpy(&envB, reinterpret_cast<const char*>(b) + 0x10, 8);
+                        for (int i = 0; i < nupA; ++i)
+                        {
+                            unsigned char va[16]; unsigned char vb[16];
+                            std::memcpy(va, reinterpret_cast<const char*>(a) + 0x30 + i * 0x10, 16);
+                            std::memcpy(vb, reinterpret_cast<const char*>(b) + 0x30 + i * 0x10, 16);
+                            std::memcpy(reinterpret_cast<char*>(a) + 0x30 + i * 0x10, vb, 16);
+                            std::memcpy(reinterpret_cast<char*>(b) + 0x30 + i * 0x10, va, 16);
+                        }
                         std::memcpy(reinterpret_cast<char*>(a) + 0x28, &cfb, 8);
                         std::memcpy(reinterpret_cast<char*>(b) + 0x28, &cfa, 8);
-                        LOGI("qyvex hook2 swapped cfuncs");
+                        std::memcpy(reinterpret_cast<char*>(a) + 0x10, &envB, 8);
+                        std::memcpy(reinterpret_cast<char*>(b) + 0x10, &envA, 8);
+                        LOGI("qyvex hook2 C exchange nup=%d", nupA);
                     }
                     else
                     {
-                        LOGI("qyvex hook2 mismatch cfA=%p cfB=%p pa=%p pb=%p", cfa, cfb, pa, pb);
+                        // Different kinds or different upvalue counts: the
+                        // reference needs a trampoline allocator
+                        // (newcclosure/newlclosure) we cannot verify on
+                        // 2.750. Refuse rather than corrupt the closure.
+                        LOGI("qyvex hook2 refused iscA=%u iscB=%u nupA=%d nupB=%d", iscA, iscB, nupA, nupB);
                     }
                 }
             }
@@ -2538,7 +3019,7 @@ return table.concat(out, " | ")
                     unsigned char isC = 0;
                     std::memcpy(&isC, reinterpret_cast<const char*>(fn) + 0x3, 1);
                     v = isC != 0;
-                    LOGI("qyvex nat iscclosure fn=0x%llx isC=%u", fn, isC);
+
                 }
                 make_bool_tval(tv, v);
                 results_set(res_table(1), 1, tv);
@@ -2553,29 +3034,12 @@ return table.concat(out, " | ")
             }
             else if (op == "checkcaller" && objArgs.size() >= 1)
             {
+                // natResult("checkcaller", qyvexResults): res = arg0 (table).
+                // objArgs[0] is that table. Walk CallInfos from current down:
+                // true iff the first script (Lua) frame found is a qyvex
+                // closure. From a __namecall hook the found frame is the
+                // game script -> false. Never write into the live repr.
                 bool v = false;
-                auto closure_from_ci = [&](char* ci) -> unsigned long long {
-                    if (!ci || !ptr_readable(reinterpret_cast<unsigned long long>(ci), 0x30))
-                        return 0;
-                    unsigned long long field = 0;
-                    std::memcpy(&field, ci + 0x10, 8);
-                    if (field && ptr_readable(field, 0x10))
-                    {
-                        unsigned int tg = 0;
-                        std::memcpy(&tg, reinterpret_cast<const char*>(field) + 0xC, 4);
-                        if (tg == 7)
-                        {
-                            unsigned long long fp = 0;
-                            std::memcpy(&fp, reinterpret_cast<const char*>(field), 8);
-                            return fp;
-                        }
-                    }
-                    unsigned int tg2 = 0;
-                    std::memcpy(&tg2, ci + 0x10 + 0xC, 4);
-                    if (tg2 == 7)
-                        return field;
-                    return 0;
-                };
                 char* ciNow = nullptr;
                 char* baseCi = nullptr;
                 char* endCi = nullptr;
@@ -2584,32 +3048,76 @@ return table.concat(out, " | ")
                 std::memcpy(&endCi, base + 0x48, 8);
                 if (ciNow && baseCi && endCi)
                 {
-                    for (int lvl = 2; lvl <= 3 && !v; ++lvl)
+                    for (int lvl = 0; lvl <= 10; ++lvl)
                     {
-                        char* scriptCi = ciNow - lvl * 0x30;
-                        if (scriptCi < baseCi || scriptCi + 0x30 > endCi)
+                        char* ci = ciNow - lvl * 0x30;
+                        if (ci < baseCi || ci + 0x30 > endCi || !ptr_readable(reinterpret_cast<unsigned long long>(ci), 0x30))
                             continue;
-                        const unsigned long long fn = closure_from_ci(scriptCi);
-                        if (fn)
-                            v = proto_is_qyvex(proto_of(fn));
+                        unsigned long long fp = 0;
+                        unsigned int ftg = 0xffffffff;
+                        std::memcpy(&fp, ci + 0x10, 8);
+                        std::memcpy(&ftg, ci + 0x10 + 0xC, 4);
+                        if (ftg != 7 || !fp || !ptr_readable(fp, 0x30))
+                            continue;
+                        unsigned char isc = 1;
+                        std::memcpy(&isc, reinterpret_cast<const char*>(fp) + 0x3, 1);
+                        if (isc)
+                            continue; // C frames (print/natResult): skip
+                        v = proto_is_qyvex(proto_of(fp));
+                        break;
                     }
                 }
                 make_bool_tval(tv, v);
+                results_set(res_table(0), 1, tv);
+
+            }
+            else if (op == "getcallingscript" && objArgs.size() >= 1)
+            {
+                // scripts.cpp semantics: Instance of the thread's attached
+                // Script, or nil for the executor thread. ExtraSpace script
+                // slot is FILL on 2.750 (unknown offset) -> false sentinel
+                // (Lua maps to nil). We still walk the CallInfo chain: any
+                // non-qyvex script frame means a game script is calling,
+                // but without a verified Script slot we must not fabricate
+                // an Instance, so nil is the honest result.
+                make_bool_tval(tv, false);
+                results_set(res_table(0), 1, tv);
+            }
+            else if (op == "getfpscap" && objArgs.size() >= 1)
+            {
+                int v = 0;
+                int* fpslot = reinterpret_cast<int*>(config::roblox_base + rva_fps_cap);
+                if (fpslot && ptr_readable(reinterpret_cast<unsigned long long>(fpslot), 4))
+                    v = *fpslot;
+                std::memset(tv, 0, 16);
+                const unsigned int tg = 3;
+                const double dv = static_cast<double>(v);
+                std::memcpy(tv, &dv, 8);
+                std::memcpy(tv + 0xC, &tg, 4);
                 results_set(res_table(0), 1, tv);
             }
             else if (op == "getupvalue" && objArgs.size() >= 3)
             {
                 make_nil_tval(tv);
                 double idxD = 0;
+                bool wrote = false;
                 if (objArgs[0].tag == 7 && arg_number(1, idxD))
                 {
                     unsigned char uv[16];
                     const bool okUp = upvalue_read(objArgs[0].ptr, static_cast<int>(idxD), uv);
                     if (okUp)
+                    {
                         std::memcpy(tv, uv, 16);
-                    LOGI("qyvex nat getupvalue fn=0x%llx n=%d idx=%d ok=%d tag=%u", objArgs[0].ptr, upvalue_count(objArgs[0].ptr), static_cast<int>(idxD), okUp ? 1 : 0, okUp ? *reinterpret_cast<unsigned int*>(uv + 0xC) : 999u);
+                        wrote = true;
+                    }
                 }
+                // results[2]=true only on a real read; the Lua wrapper
+                // errors otherwise (Myriad's pcall loop needs the error to
+                // terminate -- returning nil/false froze it forever).
                 results_set(res_table(2), 1, tv);
+                make_bool_tval(tv, wrote);
+                results_set(res_table(2), 2, tv);
+                // (per-call LOGI removed: log flood froze the harness)
             }
             else if (op == "getupvalues" && objArgs.size() >= 2)
             {
@@ -2625,17 +3133,17 @@ return table.concat(out, " | ")
                         upvalue_read(fn, i, uv);
                         results_set(res, i, uv);
                     }
-                    LOGI("qyvex nat getupvalues fn=0x%llx n=%d", fn, nups);
+
                 }
             }
             else if (op == "setupvalue" && objArgs.size() >= 4)
             {
                 double idxD = 0;
+                bool wrote = false;
                 if (objArgs[0].tag == 7 && arg_number(1, idxD))
-                {
-                    const bool ok = upvalue_write(objArgs[0].ptr, static_cast<int>(idxD), objArgs[2].raw);
-                    LOGI("qyvex nat setupvalue fn=0x%llx idx=%d ok=%d", objArgs[0].ptr, static_cast<int>(idxD), ok ? 1 : 0);
-                }
+                    wrote = upvalue_write(objArgs[0].ptr, static_cast<int>(idxD), objArgs[2].raw);
+                make_bool_tval(tv, wrote);
+                results_set(res_table(3), 1, tv);
             }
             else if (op == "setreadonly" && objArgs.size() >= 3)
             {
@@ -2644,49 +3152,84 @@ return table.concat(out, " | ")
                     unsigned int tg = 0;
                     std::memcpy(&tg, objArgs[1].raw + 0xC, 4);
                     const unsigned char en = (tg == 1 && objArgs[1].raw[0] != 0) ? 1 : 0;
-                    const unsigned char* hdr = reinterpret_cast<const unsigned char*>(objArgs[0].ptr);
+                    // Roblox 2.750 Table: +4 lsizenode, +5 nodemask8, +6 readonly, +7 flags.
+                    // Every readonly guard in libroblox tests `*(uint8_t*)(t + 6) != 0`.
+                    unsigned char* hdr = reinterpret_cast<unsigned char*>(objArgs[0].ptr);
+                    hdr[0x6] = en;
                     LOGI("qyvex nat setreadonly tbl=0x%llx en=%u hdr=%02x %02x %02x %02x %02x %02x %02x %02x", objArgs[0].ptr, en, hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7]);
-                    // Table layout (Luau): CommonHeader(3) + tmcache(+3) + readonly(+4)
-                    // Roblox may pack readonly into flags byte; dump above
-                    // reveals the live layout. Clear every flag-ish byte that
-                    // could gate writes when unfreezing, set it when freezing.
-                    if (en) {
-                        *reinterpret_cast<unsigned char*>(objArgs[0].ptr + 0x4) = 1;
-                        *reinterpret_cast<unsigned char*>(objArgs[0].ptr + 0x7) |= 0x01;
-                    } else {
-                        *reinterpret_cast<unsigned char*>(objArgs[0].ptr + 0x4) = 0;
-                        *reinterpret_cast<unsigned char*>(objArgs[0].ptr + 0x7) &= static_cast<unsigned char>(~0x01);
-                    }
-                    LOGI("qyvex nat setreadonly after hdr=%02x %02x %02x %02x %02x %02x %02x %02x", hdr[0], hdr[1], hdr[2], hdr[3], hdr[4], hdr[5], hdr[6], hdr[7]);
                 }
             }
             else if (op == "getnamecallmethod" && objArgs.size() >= 1)
             {
+                // Real layout (Luau lstate.h: namecall at +0x78 in Roblox
+                // build; dump internal.h lua_State has no namecall field,
+                // size 0x88 -> the TString* lives inside). Probe +0x78 first,
+                // then a bounded scan +0x70..+0x88 validating TStrings. The
+                // old code scanned from +0x00 (stack/ci pointers) and only
+                // matched "GetService" literally -- remove that.
                 make_nil_tval(tv);
-                void* nc = nullptr;
+                unsigned long long nc = 0;
                 std::memcpy(&nc, base + 0x78, 8);
-                if (nc && ptr_readable(reinterpret_cast<unsigned long long>(nc), 0x18))
-                {
+                auto tstr_valid = [&](unsigned long long p, std::string& out) -> bool {
+                    if (!p || !ptr_readable(p, 0x18))
+                        return false;
                     int len = 0;
-                    std::memcpy(&len, reinterpret_cast<const char*>(nc) + 0x14, 4);
-                    if (len >= 0 && len < 4096 && ptr_readable(reinterpret_cast<unsigned long long>(nc) + 0x18, static_cast<size_t>(len)))
+                    std::memcpy(&len, reinterpret_cast<const char*>(p) + 0x14, 4);
+                    if (len < 1 || len > 128 || !ptr_readable(p + 0x18, static_cast<size_t>(len)))
+                        return false;
+                    const char* sp = reinterpret_cast<const char*>(p) + 0x18;
+                    for (int i = 0; i < len; ++i)
                     {
-                        std::memcpy(tv, objArgs[0].raw, 16); // placeholder, overwritten below via string tval copy
-                        // Build a string TValue pointing at the namecall TString (tag 5)
-                        std::memset(tv, 0, 16);
-                        std::memcpy(tv, &nc, 8);
-                        const unsigned int stag = 5;
-                        std::memcpy(tv + 0xC, &stag, 4);
+                        const unsigned char ch = static_cast<unsigned char>(sp[i]);
+                        if (ch < 32 || ch >= 127)
+                            return false;
+                    }
+                    out.assign(sp, static_cast<size_t>(len));
+                    return true;
+                };
+                std::string s;
+                if (tstr_valid(nc, s))
+                {
+                    std::memset(tv, 0, 16);
+                    std::memcpy(tv, &nc, 8);
+                    const unsigned int stag = 5;
+                    std::memcpy(tv + 0xC, &stag, 4);
+                    results_set(res_table(0), 1, tv);
+                }
+                else
+                {
+                    // Bounded fallback scan only in the namecall region.
+                    for (size_t off = 0x70; off <= 0x88; off += 8)
+                    {
+                        unsigned long long cand = 0;
+                        std::memcpy(&cand, base + off, 8);
+                        if (tstr_valid(cand, s))
+                        {
+                            std::memset(tv, 0, 16);
+                            std::memcpy(tv, &cand, 8);
+                            const unsigned int stag = 5;
+                            std::memcpy(tv + 0xC, &stag, 4);
+                            results_set(res_table(0), 1, tv);
+
+                            break;
+                        }
+                    }
+                    if (!nc)
+                    {
+                        // No namecall active right now: leave nil (results[1]
+                        // stays nil) -- Lua wrapper falls back to nil, which
+                        // matches "no leak into a new thread".
+                        make_nil_tval(tv);
+                        results_set(res_table(0), 1, tv);
                     }
                 }
-                results_set(res_table(0), 1, tv);
             }
             else if (op == "isreadonly" && objArgs.size() >= 2)
             {
                 make_bool_tval(tv, false);
                 if (objArgs[0].ptr && ptr_readable(objArgs[0].ptr, 0x30))
                 {
-                    const unsigned char ro = reinterpret_cast<const unsigned char*>(objArgs[0].ptr)[0x4];
+                    const unsigned char ro = reinterpret_cast<const unsigned char*>(objArgs[0].ptr)[0x6];
                     make_bool_tval(tv, ro != 0);
                 }
                 results_set(res_table(1), 1, tv);
@@ -2741,7 +3284,7 @@ return out
                         std::memcpy(base + 0x38, &newTop, 8);
                         // Call via luaD_call offset used elsewhere (0x2476058) with 1 arg 1 result: func at newTop-0x20
                         using luaD_call_t = void (*)(lua_State*, void*, int, int);
-                        const auto callfn = reinterpret_cast<luaD_call_t>(config::roblox_base + 0x2476058);
+                        const auto callfn = reinterpret_cast<luaD_call_t>(config::roblox_base + rva_luad_call);
                         // func pointer must be a TValue* slot; luaD_call takes StkId (slot of func). Use lockstep: pass nowTop slot.
                         callfn(L, nowTop + 0x10, 1, 0);
                         char* afterTop = nullptr;
@@ -2783,6 +3326,7 @@ return out
             {
                 make_nil_tval(tv);
                 double idxD = 0;
+                bool foundK = false;
                 const unsigned long long proto = proto_of(objArgs[0].ptr);
                 if (objArgs[0].tag == 7 && proto && ptr_readable(proto, 0xB8) && arg_number(1, idxD))
                 {
@@ -2797,10 +3341,15 @@ return out
                         unsigned int ctag = 0;
                         std::memcpy(&ctag, cv + 0xC, 4);
                         if (ctag != 7)
+                        {
                             std::memcpy(tv, cv, 16);
+                            foundK = true;
+                        }
                     }
                 }
                 results_set(res_table(2), 1, tv);
+                make_bool_tval(tv, foundK);
+                results_set(res_table(2), 2, tv);
             }
             else if (op == "getconstants" && objArgs.size() >= 2)
             {
@@ -2843,7 +3392,7 @@ return out
                     if (karr && idx >= 1 && idx <= static_cast<int>(sizek) && ptr_readable(reinterpret_cast<unsigned long long>(karr), static_cast<size_t>(idx) * 16))
                     {
                         std::memcpy(reinterpret_cast<char*>(karr) + (idx - 1) * 16, objArgs[2].raw, 16);
-                        LOGI("qyvex nat setconstant idx=%d tag=%u", idx, objArgs[2].tag);
+
                     }
                 }
             }
@@ -2989,13 +3538,8 @@ return out
             {
                 make_nil_tval(tv);
                 double lvlD = 0, idxD = 0;
-                {
-                    char* ciNow = nullptr; char* baseCi = nullptr; char* endCi = nullptr; char* topNow = nullptr; char* baseNow = nullptr; unsigned char* stackLast = nullptr;
-                    std::memcpy(&ciNow, base + 0x30, 8); std::memcpy(&baseCi, base + 0x50, 8); std::memcpy(&endCi, base + 0x48, 8);
-                    std::memcpy(&topNow, base + 0x38, 8); std::memcpy(&baseNow, base + 0x40, 8); std::memcpy(&stackLast, base + 0x28, 8);
-                    LOGI("qyvex nat getstack diag ci=%p baseCi=%p endCi=%p top=%p base=%p last=%p nargs=%zu", ciNow, baseCi, endCi, topNow, baseNow, stackLast, objArgs.size());
-                    for (int d = 1; d <= 6; ++d) { char* t = ciNow ? ciNow - d * 0x30 : nullptr; if (t && ptr_readable(reinterpret_cast<unsigned long long>(t), 0x30)) { unsigned char* sb=nullptr; std::memcpy(&sb, t, 8); unsigned int tg0=999,tg1=999; if (sb && ptr_readable(reinterpret_cast<unsigned long long>(sb), 0x20)) { std::memcpy(&tg0, sb+0xC, 4); std::memcpy(&tg1, sb+0x10+0xC, 4); } LOGI("qyvex nat getstack depth=%d ci=%p base=%p tag0=%u tag1=%u", d, t, sb, tg0, tg1); } }
-                }
+                bool foundS = false;
+                // (diag/depth LOGI block removed: per-call log flood)
                 if (arg_number(0, lvlD) && arg_number(1, idxD))
                 {
                     char* targetCi = nullptr;
@@ -3012,11 +3556,16 @@ return out
                             std::memcpy(&stackArr, base + 0x40, 8);
                             std::memcpy(&stackLast, base + 0x28, 8);
                             if (stackArr && stackLast && slot >= stackArr && slot + 0x10 <= reinterpret_cast<unsigned char*>(stackLast) && ptr_readable(reinterpret_cast<unsigned long long>(slot), 0x10))
+                            {
                                 std::memcpy(tv, slot, 16);
+                                foundS = true;
+                            }
                         }
                     }
                 }
                 results_set(res_table(2), 1, tv);
+                make_bool_tval(tv, foundS);
+                results_set(res_table(2), 2, tv);
             }
             else if (op == "getstacktable" && objArgs.size() >= 2)
             {
@@ -3115,6 +3664,7 @@ return out
             else if (op == "setstack" && objArgs.size() >= 4)
             {
                 double lvlD = 0, idxD = 0;
+                bool wroteS = false;
                 if (arg_number(0, lvlD) && arg_number(1, idxD))
                 {
                     char* ciNow = nullptr;
@@ -3124,6 +3674,16 @@ return out
                     std::memcpy(&baseCi, base + 0x50, 8);
                     std::memcpy(&endCi, base + 0x48, 8);
                     const long long lvl = static_cast<long long>(lvlD);
+                    // Level 0 from Myriad = the running frame itself (the
+                    // natResult/print wrapper chain). Writing there corrupts
+                    // the live handler frame and kills the process -- that
+                    // was the freeze at "Testing: checkcaller". Refuse lvl<1.
+                    if (lvl < 1)
+                    {
+                        // no-op: leave stack untouched
+                    }
+                    else
+                    {
                     char* targetCi = ci_at(lvl, targetCi) ? targetCi : (ciNow ? ciNow - (lvl + 2) * 0x30 : nullptr);
                     if (targetCi && baseCi && endCi && targetCi >= baseCi && targetCi + 0x30 <= endCi && ptr_readable(reinterpret_cast<unsigned long long>(targetCi), 0x30))
                     {
@@ -3140,11 +3700,14 @@ return out
                             if (stackArr && stackLast && slot >= stackArr && slot + 0x10 <= reinterpret_cast<unsigned char*>(stackLast) && ptr_readable(reinterpret_cast<unsigned long long>(slot), 0x10))
                             {
                                 std::memcpy(slot, objArgs[2].raw, 16);
-                                LOGI("qyvex nat setstack lvl=%lld idx=%lld tag=%u", lvl, idx, objArgs[2].tag);
+                                wroteS = true;
                             }
                         }
                     }
+                    } // lvl>=1
                 }
+                make_bool_tval(tv, wroteS);
+                results_set(res_table(3), 1, tv);
             }
             else if (op == "findup3" && objArgs.size() >= 2)
             {
@@ -3411,14 +3974,14 @@ return out
                     std::memset(out, 0, 16);
                     if (!sp || !ptr_readable(sp, 0x18))
                     {
-                        LOGI("qyvex nat getinfo strtv bad ptr=0x%llx", sp);
+
                         return;
                     }
                     int len = 0;
                     std::memcpy(&len, reinterpret_cast<const char*>(sp) + 0x14, 4);
                     if (len < 0 || len > 4096)
                     {
-                        LOGI("qyvex nat getinfo strtv bad len=%d ptr=0x%llx", len, sp);
+
                         return;
                     }
                     if (len > 0 && !ptr_readable(sp + 0x18, static_cast<size_t>(len)))
@@ -3469,6 +4032,7 @@ return out
             {
                 make_nil_tval(tv);
                 double idxD = 0;
+                bool foundP = false;
                 const unsigned long long proto = proto_of(objArgs[0].ptr);
                 const unsigned long long res = res_table(2);
                 if (objArgs[0].tag == 7 && proto && proto_valid(proto) && arg_number(1, idxD))
@@ -3480,45 +4044,31 @@ return out
                     const int idx = static_cast<int>(idxD);
                     if (idx == 0)
                     {
+                        // Internal count probe (getprotos only; the Lua
+                        // wrapper rejects idx 0 before reaching here).
                         std::memset(tv, 0, 16);
                         const unsigned int tg = 3;
                         const double dv = static_cast<double>(sizep);
                         std::memcpy(tv, &dv, 8);
                         std::memcpy(tv + 0xC, &tg, 4);
+                        foundP = true;
                     }
-                    else if (idx >= 1 && idx <= static_cast<int>(sizep) && childs && ptr_readable(reinterpret_cast<unsigned long long>(childs), static_cast<size_t>(idx) * 8))
+                    else if (idx >= 1 && idx <= static_cast<int>(sizep))
                     {
-                        unsigned long long child = 0;
-                        std::memcpy(&child, reinterpret_cast<const char*>(childs) + (idx - 1) * 8, 8);
-                        if (child && proto_valid(child))
-                        {
-                            unsigned char cb3 = 0, cb6 = 0;
-                            std::memcpy(&cb3, reinterpret_cast<const char*>(child) + 0x3, 1);
-                            std::memcpy(&cb6, reinterpret_cast<const char*>(child) + 0x6, 1);
-                            if ((cb3 == 0 || cb3 == 1) && cb6 == 0)
-                            {
-                                void* dst = std::malloc(0x40);
-                                if (dst)
-                                {
-                                    std::memcpy(dst, reinterpret_cast<const char*>(objArgs[0].ptr), 0x20);
-                                    std::memset(reinterpret_cast<char*>(dst) + 0x20, 0, 0x20);
-                                    std::memcpy(reinterpret_cast<char*>(dst) + 0x18, &child, 8);
-                                    std::memset(tv, 0, 16);
-                                    const unsigned int tg = 7;
-                                    const unsigned long long dv = reinterpret_cast<unsigned long long>(dst);
-                                    std::memcpy(tv, &dv, 8);
-                                    std::memcpy(tv + 0xC, &tg, 4);
-                                    LOGI("qyvex nat getproto idx=%d child=0x%llx dst=%p", idx, child, dst);
-                                }
-                            }
-                            else
-                            {
-                                LOGI("qyvex nat getproto skip nups cb3=%u cb6=%u", cb3, cb6);
-                            }
-                        }
+                        // Fabricating a Closure with malloc() corrupts the
+                        // Luau GC (the VM later frees/traverses it) and got
+                        // the process SIGKILLed right after debug.getproto
+                        // -- Myriad froze on "Testing: checkcaller".
+                        // Valid index, but no active closure can be built:
+                        // return nil with ok=true so the caller fails
+                        // cleanly instead of spinning or crashing.
+                        make_nil_tval(tv);
+                        foundP = true;
                     }
                 }
                 results_set(res, 1, tv);
+                make_bool_tval(tv, foundP);
+                results_set(res, 2, tv);
             }
             else if (op == "request" && objArgs.size() >= 5)
             {
@@ -3577,7 +4127,7 @@ return out
                         if (lr == 0 && nowTop && savedTop && nowTop >= savedTop + 0x10)
                         {
                             typedef int (*pcall_t)(lua_State*, void (*)(lua_State*, void*), void*, long long, long long);
-                            const auto dpcall = reinterpret_cast<pcall_t>(config::roblox_base + 0x24566cd);
+                            const auto dpcall = reinterpret_cast<pcall_t>(config::roblox_base + rva_luad_pcall);
                             char* stack0 = nullptr;
                             std::memcpy(&stack0, base + 0x40, 8);
                             boot_calls_t ctx{ nowTop - 0x10, 0 };
@@ -3695,7 +4245,8 @@ return out
         if (g_running.load(std::memory_order_relaxed))
             return;
         int result = -1;
-        std::memcpy(&result, static_cast<const char*>(ls) + 0x34, sizeof(result));
+        // Pfunc receives the loader state containing the result at +0x4c on both ABIs.
+        std::memcpy(&result, static_cast<const char*>(ls) + 0x4c, sizeof(result));
         if (result != 0)
             return;
         char* const base = reinterpret_cast<char*>(L);
@@ -3877,7 +4428,7 @@ auto rbx::hooks::attach() -> void
 
     if (update::addresses::rbx_luau_load && !g_luau_load_orig)
     {
-        const auto validator = reinterpret_cast<void*>(config::roblox_base + 0x24555b0);
+        const auto validator = reinterpret_cast<void*>(config::roblox_base + rva_validator);
         const auto vrc = DobbyHook(validator, (void*)bytecode_validate_detour, (void**)&g_validate_orig);
         LOGI("bytecode validator hook at %p -> rc=%d orig=%p", validator, vrc, (void*)g_validate_orig);
 
@@ -3885,15 +4436,15 @@ auto rbx::hooks::attach() -> void
         const auto rc = DobbyHook(target, (void*)luau_load_detour, (void**)&g_luau_load_orig);
         LOGI("luau_load hook at %p -> rc=%d orig=%p", target, rc, (void*)g_luau_load_orig);
 
-        const auto dtarget = reinterpret_cast<void*>(config::roblox_base + 0x3532f04);
+        const auto dtarget = reinterpret_cast<void*>(config::roblox_base + rva_deserialize);
         const auto drc = DobbyHook(dtarget, (void*)deserialize_detour, (void**)&g_deserialize_orig);
         LOGI("luaU_Deserialize hook at %p -> rc=%d orig=%p", dtarget, drc, (void*)g_deserialize_orig);
 
-        const auto ptarget = reinterpret_cast<void*>(config::roblox_base + 0x46b614c);
+        const auto ptarget = reinterpret_cast<void*>(config::roblox_base + rva_print);
         const auto prc = DobbyHook(ptarget, (void*)print_detour, (void**)&g_print_orig);
         LOGI("luaB_print hook at %p -> rc=%d orig=%p", ptarget, prc, (void*)g_print_orig);
 
-        const auto ctarget = reinterpret_cast<void*>(config::roblox_base + 0x2476058);
+        const auto ctarget = reinterpret_cast<void*>(config::roblox_base + rva_luad_call);
         const auto crc = DobbyHook(ctarget, (void*)luaD_call_detour, (void**)&g_luad_call_orig);
         LOGI("luaD_call hook at %p -> rc=%d orig=%p", ctarget, crc, (void*)g_luad_call_orig);
 

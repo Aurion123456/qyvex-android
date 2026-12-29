@@ -34,9 +34,16 @@ auto rbx::update::setup() -> void
     
     using namespace addresses;
     
+#if defined(__aarch64__)
+    // ARM64 2.750.2046: TaskScheduler FPS clamp reads the int at 0x6a9c4c0
+    // (x86_64 equivalent fflag global is fflags::FIntTaskSchedulerTargetFps).
+    EnableLoadModule = nullptr;
+    TaskSchedulerTargetFps = utilities::memory::get_rbx_obj<int*>(0x6a9c4c0);
+#else
     // FFlag globals live at base + fflags::* RVA in 2.750.0.2046.
     EnableLoadModule = utilities::memory::get_rbx_obj<bool*>(fflags::FFlagEnableLoadModule);
     TaskSchedulerTargetFps = utilities::memory::get_rbx_obj<int*>(fflags::FIntTaskSchedulerTargetFps);
+#endif
 
     if (prop_table_addr)
         prop_table = utilities::memory::get_rbx_obj<int64_t*>(prop_table_addr);

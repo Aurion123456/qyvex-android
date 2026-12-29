@@ -24,8 +24,6 @@ DT_NEEDED = 1
 REPLACED_LIBRARY = b"libOpenMAXAL.so"
 INJECTED_LIBRARY = b"libQyvex.so"
 NATIVE_SOURCE_NAME = b"libQyvexAndroid.so"
-NATIVE_PACKAGE_PATH = "lib/x86_64/libQyvex.so"
-STUB_PACKAGE_PATH = "lib/x86_64/libQyvexAndroid.so"
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -198,10 +196,11 @@ def build_java_dex(java_src: str, android_jar: str, build_tools: str, jdk: str, 
         return f.read()
 
 
-def build_stub(stub_source: str, ndk: str, work: str) -> bytes:
+def build_stub(stub_source: str, ndk: str, work: str, abi: str) -> bytes:
+    triple = "aarch64-linux-android" if abi == "arm64-v8a" else "x86_64-linux-android"
     clang = os.path.join(
         ndk, "toolchains", "llvm", "prebuilt", "windows-x86_64", "bin",
-        "x86_64-linux-android24-clang.cmd",
+        triple + "24-clang.cmd",
     )
     out = os.path.join(work, "libQyvexAndroid.so")
     subprocess.run(
@@ -229,9 +228,10 @@ def collect_assets(assets_dir: str):
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--base", required=True, help="Roblox base APK")
-    ap.add_argument("--split", required=True, help="Roblox x86_64 split APK")
+    ap.add_argument("--split", required=True, help="Roblox split APK for the target ABI")
     ap.add_argument("--native", required=True, help="built libQyvexAndroid.so")
-    ap.add_argument("--libcpp", required=True, help="libc++_shared.so (x86_64)")
+    ap.add_argument("--libcpp", required=True, help="libc++_shared.so for the target ABI")
+    ap.add_argument("--abi", default="x86_64", choices=["x86_64", "arm64-v8a"], help="target ABI")
     ap.add_argument("--keystore", required=True)
     ap.add_argument("--ks-pass", default="qyvex123456")
     ap.add_argument("--key-alias", default="qyvex")
@@ -252,8 +252,11 @@ def main() -> int:
     with zipfile.ZipFile(args.base) as z:
         manifest = patch_manifest_remove_attr(z.read("AndroidManifest.xml"), "requiredSplitTypes")
 
+    abi_prefix = "lib/%s/" % args.abi
+    native_package_path = abi_prefix + "libQyvex.so"
+    stub_package_path = abi_prefix + "libQyvexAndroid.so"
     with zipfile.ZipFile(args.split) as z:
-        original_so = z.read("lib/x86_64/libroblox.so")
+        original_so = z.read(abi_prefix + "libroblox.so")
     patched_so = patch_libroblox_so(original_so)
     patched_path = os.path.join(args.work, "libroblox.so")
     with open(patched_path, "wb") as f:
@@ -263,22 +266,22 @@ def main() -> int:
     libs = {}
     with zipfile.ZipFile(args.split) as z:
         for info in z.infolist():
-            if not info.filename.startswith("lib/x86_64/"):
+            if not info.filename.startswith(abi_prefix):
                 continue
-            if info.filename == "lib/x86_64/libroblox.so":
+            if info.filename == abi_prefix + "libroblox.so":
                 continue
             libs[info.filename] = z.read(info)
     with open(args.native, "rb") as f:
-        libs[NATIVE_PACKAGE_PATH] = patch_native_soname(f.read())
+        libs[native_package_path] = patch_native_soname(f.read())
     with open(args.libcpp, "rb") as f:
-        libs["lib/x86_64/libc++_shared.so"] = f.read()
-    libs["lib/x86_64/libroblox.so"] = patched_so
+        libs[abi_prefix + "libc++_shared.so"] = f.read()
+    libs[abi_prefix + "libroblox.so"] = patched_so
 
     dex_bytes = build_java_dex(args.java_src, args.android_jar, args.build_tools, args.jdk, args.work)
     print("built Qyvex DEX: %.1f KB" % (len(dex_bytes) / 1024.0))
-    stub_bytes = build_stub(args.stub_source, args.ndk, args.work)
+    stub_bytes = build_stub(args.stub_source, args.ndk, args.work, args.abi)
     print("built libQyvexAndroid.so stub: %.1f KB" % (len(stub_bytes) / 1024.0))
-    libs[STUB_PACKAGE_PATH] = stub_bytes
+    libs[stub_package_path] = stub_bytes
     assets = collect_assets(args.assets)
     print("packaged %d asset(s), index.html %.1f KB" % (len(assets), len(assets["assets/index.html"]) / 1024.0))
 
@@ -298,7 +301,7 @@ def main() -> int:
                 name.endswith(".SF") or name.endswith(".RSA") or name.endswith(".DSA") or name == "META-INF/MANIFEST.MF"
             ):
                 continue
-            if name in libs or name.startswith("lib/x86_64/") or name in assets or name == dex_name:
+            if name in libs or name.startswith(abi_prefix) or name in assets or name == dex_name:
                 continue
             data = manifest if name == "AndroidManifest.xml" else zin.read(info)
             zi = zipfile.ZipInfo(name, date_time=info.date_time)
