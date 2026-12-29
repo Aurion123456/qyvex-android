@@ -35,7 +35,7 @@
     </ProjectConfiguration>
   </ItemGroup>
   <PropertyGroup Label="Globals">
-    <RootNamespace>CubixAndroid</RootNamespace>
+    <RootNamespace>QyvexAndroid</RootNamespace>
     <MinimumVisualStudioVersion>14.0</MinimumVisualStudioVersion>
     <ProjectVersion>1.0</ProjectVersion>
     <ProjectGuid>{f40c4830-e95a-4549-8ae0-b23c49fc41b8}</ProjectGuid>
@@ -125,14 +125,14 @@
     <AntProjectPropertiesFile Include="project.properties" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\CubixAndroid.NativeActivity\CubixAndroid.NativeActivity.vcxproj">
+    <ProjectReference Include="..\QyvexAndroid.NativeActivity\QyvexAndroid.NativeActivity.vcxproj">
       <Project>{4fc6c6c3-0147-4240-8ace-339ac0279b30}</Project>
     </ProjectReference>
   </ItemGroup>
   <ItemGroup>
-    <JavaCompile Include="src\com\Cubix\JniUtils.java" />
-    <JavaCompile Include="src\com\Cubix\Main.java" />
-    <JavaCompile Include="src\com\Cubix\MainActivity.java" />
+    <JavaCompile Include="src\com\Qyvex\JniUtils.java" />
+    <JavaCompile Include="src\com\Qyvex\Main.java" />
+    <JavaCompile Include="src\com\Qyvex\MainActivity.java" />
   </ItemGroup>
   <Import Project="$(AndroidTargetsPath)\Android.targets" />
   <ImportGroup Label="ExtensionTargets" />

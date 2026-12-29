@@ -14,6 +14,6 @@ dependencyResolutionManagement {
   }
 }
 
-rootProject.name = "Cubix"
+rootProject.name = "Qyvex"
 
 include(":app")

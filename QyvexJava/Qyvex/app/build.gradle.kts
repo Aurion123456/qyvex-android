@@ -5,11 +5,11 @@ plugins {
 }
 
 android {
-    namespace = "com.cubix"
+    namespace = "com.qyvex"
     compileSdk = 33
     
     defaultConfig {
-        applicationId = "com.cubix"
+        applicationId = "com.qyvex"
         minSdk = 21
         targetSdk = 33
         versionCode = 1

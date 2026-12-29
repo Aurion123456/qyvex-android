@@ -19,13 +19,16 @@ packages/
 *.opendb
 *.VC.db
 *.vcxproj.FileListAbsolute.txt
-CubixAndroid/CubixAndroid.Packaging/ARM64/
-CubixAndroid/CubixAndroid.Packaging/ARM/
-CubixJava/Qyvex/app/build/
-CubixJava/Qyvex/.gradle/
+QyvexAndroid/QyvexAndroid.Packaging/ARM64/
+QyvexAndroid/QyvexAndroid.Packaging/ARM/
+QyvexJava/Qyvex/app/build/
+QyvexJava/Qyvex/.gradle/
 release/*.apk
 release/*.so
 release/*.zip
 
 # Unrelated local tooling (not part of Qyvex)
 noxhub_crack/
+
+*.class
+.androidide/
